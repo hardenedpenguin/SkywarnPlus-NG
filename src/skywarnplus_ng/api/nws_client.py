@@ -338,7 +338,8 @@ class NWSClient:
                 else await self.client.get(url)
             )
             if response.status_code == 304 and cached_entry is not None:
-                self._etag_cache.move_to_end(url)
+                if url in self._etag_cache:
+                    self._etag_cache.move_to_end(url)
                 return cached_entry[1]
             response.raise_for_status()
             payload = response.json()

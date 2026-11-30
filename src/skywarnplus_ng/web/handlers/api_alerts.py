@@ -97,7 +97,16 @@ class AlertsApiMixin:
                 content_type, payload = cached
                 return web.Response(body=payload, headers={"Content-Type": content_type})
 
-            def _build_preview_audio() -> tuple[str, bytes] | None:
+            locks: dict[str, asyncio.Lock] = getattr(self, "_alert_audio_locks", None)  # type: ignore[assignment]
+            if locks is None:
+                locks = {}
+                self._alert_audio_locks = locks
+            key_lock = locks.get(cache_key)
+            if key_lock is None:
+                key_lock = asyncio.Lock()
+                locks[cache_key] = key_lock
+
+            def _build_preview_audio() -> tuple[str, bytes, bool] | None:
                 county_audio_files = None
                 if self.app.config.alerts.with_county_names:
                     county_codes_list = getattr(alert_model, "county_codes", []) or []
@@ -139,15 +148,15 @@ class AlertsApiMixin:
                             timeout=30,
                             text=True,
                         )
-                        return ("audio/wav", temp_wav_path.read_bytes())
+                        return ("audio/wav", temp_wav_path.read_bytes(), True)
                     except subprocess.CalledProcessError as e:
                         logger.error(
                             f"Failed to convert ulaw to WAV: {e.stderr if e.stderr else 'Unknown error'}"
                         )
-                        return ("application/octet-stream", audio_path.read_bytes())
+                        return ("application/octet-stream", audio_path.read_bytes(), False)
                     except Exception as conv_e:
                         logger.error(f"Error during ulaw conversion: {conv_e}")
-                        return ("application/octet-stream", audio_path.read_bytes())
+                        return ("application/octet-stream", audio_path.read_bytes(), False)
                     finally:
                         try:
                             temp_wav_path.unlink(missing_ok=True)
@@ -162,16 +171,33 @@ class AlertsApiMixin:
                     ctype = "audio/ogg"
                 else:
                     ctype = "application/octet-stream"
-                return (ctype, audio_path.read_bytes())
+                return (ctype, audio_path.read_bytes(), True)
 
-            built = await asyncio.to_thread(_build_preview_audio)
-            if built is None:
-                return web.json_response({"error": "Failed to generate audio"}, status=500)
+            async with key_lock:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    cache.move_to_end(cache_key)
+                    content_type, payload = cached
+                    return web.Response(body=payload, headers={"Content-Type": content_type})
 
-            content_type, payload = built
-            cache[cache_key] = (content_type, payload)
-            while len(cache) > 32:
-                cache.popitem(last=False)
+                built = await asyncio.to_thread(_build_preview_audio)
+                if built is None:
+                    return web.json_response({"error": "Failed to generate audio"}, status=500)
+
+                content_type, payload, cacheable = built
+                if cacheable:
+                    cache[cache_key] = (content_type, payload)
+                    cache.move_to_end(cache_key)
+                    while len(cache) > 32:
+                        cache.popitem(last=False)
+
+            if len(locks) > 64:
+                for stale_key in [k for k, lk in list(locks.items()) if not lk.locked()]:
+                    if stale_key != cache_key:
+                        locks.pop(stale_key, None)
+                    if len(locks) <= 64:
+                        break
+
             return web.Response(body=payload, headers={"Content-Type": content_type})
         except Exception as e:
             logger.error(f"Error generating alert audio: {e}", exc_info=True)
@@ -188,9 +214,7 @@ class AlertsApiMixin:
                 limit = int(request.query.get("limit", 100))
                 hours = int(request.query.get("hours", 24))
             except ValueError:
-                return web.json_response(
-                    {"error": "limit and hours must be integers"}, status=400
-                )
+                return web.json_response({"error": "limit and hours must be integers"}, status=400)
             limit = max(1, min(limit, 500))
             hours = max(1, min(hours, 8760))
 

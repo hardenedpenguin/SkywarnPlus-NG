@@ -173,8 +173,7 @@ async def test_sqlite_optimize_and_backup_with_rotation(tmp_path: Path) -> None:
         assert backup1.exists()
         with sqlite3.connect(str(backup1)) as conn:
             tables = {
-                row[0]
-                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
             }
         assert "alerts" in tables
 
@@ -384,3 +383,95 @@ async def test_alerts_history_invalid_query_returns_400(tmp_path: Path) -> None:
     async with TestClient(TestServer(web_app)) as client:
         resp = await client.get("/api/alerts/history?limit=abc")
         assert resp.status == 400
+
+
+@pytest.mark.asyncio
+async def test_nws_client_304_survives_concurrent_etag_eviction() -> None:
+    client = NWSClient(NWSApiConfig())
+    evict_during_304 = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("If-None-Match") == '"etag-evict"':
+            if evict_during_304:
+                client._etag_cache.clear()
+            return httpx.Response(304, headers={"ETag": '"etag-evict"'})
+        return httpx.Response(
+            200,
+            json={"features": [{"id": "cached-hit"}]},
+            headers={"ETag": '"etag-evict"'},
+        )
+
+    client.client = httpx.AsyncClient(
+        base_url="https://api.weather.gov",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        first = await client._fetch_with_retry("https://api.weather.gov/alerts/active?zone=TXC201")
+        assert first == {"features": [{"id": "cached-hit"}]}
+
+        # 304 without eviction
+        second = await client._fetch_with_retry("https://api.weather.gov/alerts/active?zone=TXC201")
+        assert second == {"features": [{"id": "cached-hit"}]}
+
+        # 304 where entry was evicted while the conditional request was in flight
+        evict_during_304 = True
+        third = await client._fetch_with_retry("https://api.weather.gov/alerts/active?zone=TXC201")
+        assert third == {"features": [{"id": "cached-hit"}]}
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_asterisk_get_local_nodes_shares_inflight_failure_and_retries_later() -> None:
+    mgr = AsteriskManager.__new__(AsteriskManager)
+    mgr._local_nodes_cache = None
+    mgr._local_nodes_inflight = None
+
+    calls = 0
+
+    async def fake_cmd(command: str, timeout: float = 15.0) -> tuple[int, str, str]:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.02)
+        if calls == 1:
+            return (1, "", "error")
+        return (0, "12345\n", "")
+
+    mgr._run_asterisk_command = fake_cmd  # type: ignore[method-assign]
+
+    r1, r2 = await asyncio.gather(mgr.get_local_nodes(), mgr.get_local_nodes())
+    assert r1 is None
+    assert r2 is None
+    assert calls == 1
+
+    # Subsequent independent call retries discovery
+    r3 = await mgr.get_local_nodes()
+    assert r3 == {12345}
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_websocket_broadcast_closes_timed_out_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    from skywarnplus_ng.web.handlers.websocket_handlers import WebsocketHandlersMixin
+
+    handler = WebsocketHandlersMixin()
+    slow_ws = MagicMock()
+    slow_ws.close = AsyncMock()
+
+    async def stall(_msg: str) -> None:
+        await asyncio.sleep(10)
+
+    slow_ws.send_str = stall
+    handler.websocket_clients = {slow_ws}
+
+    real_wait_for = asyncio.wait_for
+
+    async def fast_timeout(coro, timeout=None):
+        return await real_wait_for(coro, timeout=0.05)
+
+    monkeypatch.setattr(
+        "skywarnplus_ng.web.handlers.websocket_handlers.asyncio.wait_for", fast_timeout
+    )
+    await handler.broadcast_update("status_update", {"ok": True})
+    assert slow_ws not in handler.websocket_clients
+    slow_ws.close.assert_awaited_once()

@@ -129,6 +129,10 @@ class AlertAnalytics:
         if processing_time_ms is not None:
             self._processing_times.append((datetime.now(UTC), processing_time_ms))
 
+    def get_recorded_alert_ids(self) -> set[str]:
+        """Return alert IDs currently recorded in this analytics instance."""
+        return {alert.id for alert in self._alert_history}
+
     def add_error(self, error_type: str) -> None:
         """Add an error to the analytics."""
         self._error_counts[error_type] += 1

@@ -495,14 +495,24 @@ class WebDashboard(
             data = yaml.load(f) or {}
         mon = data.setdefault("monitoring", {}).setdefault("http_server", {}).setdefault("auth", {})
         mon["password"] = DoubleQuotedScalarString(password_hash)
-        tmp_path = config_path.with_name(f".{config_path.name}.tmp.{os.getpid()}")
+        tmp_path = config_path.with_name(
+            f".{config_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+        )
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            with open(tmp_path, "w", encoding="utf-8") as f:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                fd = -1
                 yaml.dump(data, f)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp_path, config_path)
         except Exception:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             try:
                 tmp_path.unlink(missing_ok=True)
             except OSError:

@@ -948,13 +948,16 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                 # Process alerts through the pipeline
                 processing_results = await self.alert_pipeline.process_alerts(current_alerts)
 
-                # Update analytics (only record newly seen alerts so active alerts aren't double-counted)
+                # Update analytics (deduplicate against this analytics instance so retained
+                # alerts are still counted after restart without double-counting across polls)
                 if self.analytics:
-                    known_alert_ids = set(self.state.get("last_alerts", {}).keys())
+                    raw_ids = self.analytics.get_recorded_alert_ids()
+                    known_alert_ids = raw_ids if isinstance(raw_ids, set) else set()
                     for result in processing_results:
                         if result.processed:
                             if result.alert.id not in known_alert_ids:
                                 self.analytics.add_alert(result.alert, result.processing_time_ms)
+                                known_alert_ids.add(result.alert.id)
                         else:
                             self.analytics.add_error("processing_failed")
 

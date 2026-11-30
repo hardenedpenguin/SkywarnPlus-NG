@@ -85,7 +85,7 @@ class AsteriskManager:
         # Optional callback(attempted_nodes, successful_nodes) after each multi-node playback
         self.delivery_observer: Callable[[list[int], list[int]], None] | None = None
         self._local_nodes_cache: tuple[float, set[int]] | None = None
-        self._local_nodes_lock = asyncio.Lock()
+        self._local_nodes_inflight: asyncio.Future[set[int] | None] | None = None
         self._is_asterisk_user: bool | None = None
         self._validate_asterisk()
 
@@ -300,29 +300,40 @@ class AsteriskManager:
         if cache and now - cache[0] < LOCAL_NODES_CACHE_SECONDS:
             return cache[1]
 
-        lock = getattr(self, "_local_nodes_lock", None)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._local_nodes_lock = lock
+        inflight: asyncio.Future[set[int] | None] | None = getattr(
+            self, "_local_nodes_inflight", None
+        )
+        if inflight is not None and not inflight.done():
+            return await asyncio.shield(inflight)
 
-        async with lock:
-            now = time.monotonic()
-            cache = self._local_nodes_cache
-            if cache and now - cache[0] < LOCAL_NODES_CACHE_SECONDS:
-                return cache[1]
+        loop = asyncio.get_running_loop()
+        inflight = loop.create_future()
+        self._local_nodes_inflight = inflight
+        try:
+            result: set[int] | None = None
             try:
                 return_code, stdout, _ = await self._run_asterisk_command(
                     "rpt localnodes", timeout=PLAYBACK_COMMAND_TIMEOUT_SECONDS
                 )
             except AsteriskError:
-                return None
-            if return_code != 0:
-                return None
-            nodes = {int(line.strip()) for line in stdout.splitlines() if line.strip().isdigit()}
-            if not nodes:
-                return None
-            self._local_nodes_cache = (time.monotonic(), nodes)
-            return nodes
+                return_code, stdout = 1, ""
+
+            if return_code == 0:
+                nodes = {
+                    int(line.strip()) for line in stdout.splitlines() if line.strip().isdigit()
+                }
+                if nodes:
+                    self._local_nodes_cache = (time.monotonic(), nodes)
+                    result = nodes
+
+            if not inflight.done():
+                inflight.set_result(result)
+            return result
+        finally:
+            if not inflight.done():
+                inflight.set_result(None)
+            if getattr(self, "_local_nodes_inflight", None) is inflight:
+                self._local_nodes_inflight = None
 
     async def play_audio_on_node(self, node_number: int, audio_path: Path) -> bool:
         """

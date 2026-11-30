@@ -147,6 +147,13 @@ class WebsocketHandlersMixin:
                 return None
             except ConnectionClosed:
                 return ws
+            except TimeoutError:
+                logger.debug("WebSocket send timed out, closing and removing client")
+                try:
+                    await asyncio.wait_for(ws.close(), timeout=2.0)
+                except Exception:
+                    pass
+                return ws
             except Exception as e:
                 logger.debug("WebSocket send failed, removing client: %s", e)
                 return ws

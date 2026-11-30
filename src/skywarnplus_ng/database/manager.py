@@ -3,6 +3,7 @@ Database manager for SkywarnPlus-NG.
 """
 
 import logging
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -503,9 +504,7 @@ class DatabaseManager:
 
                 # SQLite forbids VACUUM inside an active transaction; run in AUTOCOMMIT mode.
                 async with self.engine.connect() as raw_conn:
-                    autocommit_conn = await raw_conn.execution_options(
-                        isolation_level="AUTOCOMMIT"
-                    )
+                    autocommit_conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
                     await autocommit_conn.execute(text("VACUUM"))
                     await autocommit_conn.execute(text("ANALYZE"))
 
@@ -614,19 +613,28 @@ class DatabaseManager:
                     raise DatabaseError(f"Database file not found: {db_file}")
 
                 def _online_sqlite_backup(src: Path, dst: Path) -> None:
-                    with sqlite3.connect(str(src)) as src_conn, sqlite3.connect(str(dst)) as dst_conn:
-                        src_conn.backup(dst_conn)
+                    with (
+                        closing(sqlite3.connect(str(src))) as src_conn,
+                        closing(sqlite3.connect(str(dst))) as dst_conn,
+                    ):
+                        with src_conn, dst_conn:
+                            src_conn.backup(dst_conn)
 
                 await asyncio.to_thread(_online_sqlite_backup, db_file, backup_path)
                 logger.info(f"Database backup created: {backup_path}")
 
                 if using_default_dir and max_backups > 0:
-                    existing = sorted(
-                        backup_path.parent.glob("skywarnplus_ng_backup_*.db"),
+                    resolved_backup = backup_path.resolve()
+                    other_backups = sorted(
+                        (
+                            p
+                            for p in backup_path.parent.glob("skywarnplus_ng_backup_*.db")
+                            if p.resolve() != resolved_backup
+                        ),
                         key=lambda p: p.stat().st_mtime,
                         reverse=True,
                     )
-                    for stale in existing[max_backups:]:
+                    for stale in other_backups[max_backups - 1 :]:
                         try:
                             stale.unlink()
                         except OSError as exc:

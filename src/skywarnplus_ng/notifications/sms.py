@@ -120,9 +120,10 @@ class SmsNotifier:
 
     async def close(self) -> None:
         """Close the underlying HTTP session if open."""
-        if self.session and not self.session.closed:
-            await self.session.close()
+        session = self.session
         self.session = None
+        if session and not session.closed:
+            await session.close()
 
     def _auth_header(self) -> str:
         token = base64.b64encode(
