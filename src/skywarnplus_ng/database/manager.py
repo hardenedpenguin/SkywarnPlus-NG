@@ -491,42 +491,44 @@ class DatabaseManager:
         try:
             optimization_stats = {}
 
-            async with await self.get_session() as session:
-                # Get database size before optimization
-                if "sqlite" in str(self.engine.url):
+            if "sqlite" in str(self.engine.url):
+                async with await self.get_session() as session:
                     size_before_result = await session.execute(
                         text(
                             "SELECT page_count * page_size as size FROM pragma_page_count(), pragma_page_size()"
                         )
                     )
-                    size_before = size_before_result.scalar()
+                    size_before = size_before_result.scalar() or 0
                     optimization_stats["size_before_bytes"] = size_before
 
-                    # Run VACUUM to reclaim space and defragment
-                    await session.execute(text("VACUUM"))
+                # SQLite forbids VACUUM inside an active transaction; run in AUTOCOMMIT mode.
+                async with self.engine.connect() as raw_conn:
+                    autocommit_conn = await raw_conn.execution_options(
+                        isolation_level="AUTOCOMMIT"
+                    )
+                    await autocommit_conn.execute(text("VACUUM"))
+                    await autocommit_conn.execute(text("ANALYZE"))
 
-                    # Run ANALYZE to update query planner statistics
-                    await session.execute(text("ANALYZE"))
-
-                    # Get database size after optimization
+                async with await self.get_session() as session:
                     size_after_result = await session.execute(
                         text(
                             "SELECT page_count * page_size as size FROM pragma_page_count(), pragma_page_size()"
                         )
                     )
-                    size_after = size_after_result.scalar()
+                    size_after = size_after_result.scalar() or 0
                     optimization_stats["size_after_bytes"] = size_after
                     optimization_stats["space_saved_bytes"] = size_before - size_after
                     optimization_stats["space_saved_percentage"] = (
                         ((size_before - size_after) / size_before * 100) if size_before > 0 else 0
                     )
-                else:
+            else:
+                async with await self.get_session() as session:
                     # For non-SQLite databases, just run ANALYZE
                     await session.execute(text("ANALYZE"))
                     optimization_stats["operation"] = "ANALYZE completed"
+                    await session.commit()
 
-                await session.commit()
-                logger.info(f"Database optimization completed: {optimization_stats}")
+            logger.info(f"Database optimization completed: {optimization_stats}")
 
             return optimization_stats
 
@@ -572,26 +574,33 @@ class DatabaseManager:
             logger.error(f"Failed to get database stats: {e}")
             raise DatabaseError(f"Failed to get database stats: {e}") from e
 
-    async def backup_database(self, backup_path: Path | None = None) -> Path:
+    async def backup_database(
+        self, backup_path: Path | None = None, *, max_backups: int = 10
+    ) -> Path:
         """
-        Create a backup of the database.
+        Create a transactionally consistent backup of the database.
 
         Args:
             backup_path: Optional path for backup file (defaults to data_dir/backups/)
+            max_backups: Maximum number of timestamped backups to retain in the default directory
 
         Returns:
             Path to the backup file
         """
         try:
-            import shutil
+            import asyncio
+            import sqlite3
             from datetime import datetime
 
             # Determine backup path
+            using_default_dir = backup_path is None
             if not backup_path:
                 backup_dir = self.config.data_dir / "backups"
                 backup_dir.mkdir(parents=True, exist_ok=True)
                 timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
                 backup_path = backup_dir / f"skywarnplus_ng_backup_{timestamp}.db"
+            else:
+                backup_path.parent.mkdir(parents=True, exist_ok=True)
 
             # Get the database file path
             if "sqlite" in str(self.engine.url):
@@ -604,9 +613,24 @@ class DatabaseManager:
                 if not db_file.exists():
                     raise DatabaseError(f"Database file not found: {db_file}")
 
-                # Copy the database file
-                shutil.copy2(db_file, backup_path)
+                def _online_sqlite_backup(src: Path, dst: Path) -> None:
+                    with sqlite3.connect(str(src)) as src_conn, sqlite3.connect(str(dst)) as dst_conn:
+                        src_conn.backup(dst_conn)
+
+                await asyncio.to_thread(_online_sqlite_backup, db_file, backup_path)
                 logger.info(f"Database backup created: {backup_path}")
+
+                if using_default_dir and max_backups > 0:
+                    existing = sorted(
+                        backup_path.parent.glob("skywarnplus_ng_backup_*.db"),
+                        key=lambda p: p.stat().st_mtime,
+                        reverse=True,
+                    )
+                    for stale in existing[max_backups:]:
+                        try:
+                            stale.unlink()
+                        except OSError as exc:
+                            logger.warning("Failed to prune old backup %s: %s", stale, exc)
 
                 return backup_path
             else:

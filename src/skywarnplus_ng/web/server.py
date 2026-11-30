@@ -39,6 +39,7 @@ from .auth_security import (
     external_path_for_request,
     path_requires_auth,
     request_is_https,
+    strip_base_path,
 )
 from .handlers.api_alerts import AlertsApiMixin
 from .handlers.api_config import ConfigApiMixin
@@ -494,8 +495,19 @@ class WebDashboard(
             data = yaml.load(f) or {}
         mon = data.setdefault("monitoring", {}).setdefault("http_server", {}).setdefault("auth", {})
         mon["password"] = DoubleQuotedScalarString(password_hash)
-        with open(config_path, "w", encoding="utf-8") as f:
-            yaml.dump(data, f)
+        tmp_path = config_path.with_name(f".{config_path.name}.tmp.{os.getpid()}")
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                yaml.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, config_path)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         logger.info("Persisted hashed dashboard auth password to %s", config_path)
 
     def _should_use_secure_cookies(self, request: Request) -> bool:
@@ -556,16 +568,17 @@ class WebDashboard(
     async def _require_auth(self, request: Request) -> Response | None:
         """Middleware to require authentication."""
         if not await self._is_authenticated(request):
+            base_path = (
+                request.app.get("base_path", "")
+                or self.config.monitoring.http_server.base_path
+                or ""
+            )
+            normalized_path = strip_base_path(request.path or "", base_path)
             # For API requests, return JSON error
-            if request.path.startswith("/api/"):
+            if normalized_path.startswith("/api/"):
                 return web.json_response({"error": "Authentication required"}, status=401)
             # For configuration page requests, redirect to login with ?next= for post-login redirect
             else:
-                base_path = (
-                    request.app.get("base_path", "")
-                    or self.config.monitoring.http_server.base_path
-                    or ""
-                )
                 if base_path and not base_path.startswith("/"):
                     base_path = "/" + base_path
                 mount_prefix = request.app.get("mount_prefix", "")
@@ -611,8 +624,10 @@ class WebDashboard(
             secret_key = bytes.fromhex(self.config.monitoring.http_server.auth.secret_key)
         setup(app, EncryptedCookieStorage(secret_key))
 
+        # Insert outermost so _secure_cookie_middleware inspects Set-Cookie headers
+        # AFTER aiohttp_session's middleware has attached the session cookie.
+        app.middlewares.insert(0, self._secure_cookie_middleware)
         app.middlewares.append(self._auth_middleware)
-        app.middlewares.append(self._secure_cookie_middleware)
         register_dashboard_routes(app, self)
 
     def create_app(self) -> web.Application:
@@ -673,20 +688,29 @@ class WebDashboard(
 
     @web.middleware
     async def _secure_cookie_middleware(self, request: Request, handler):
-        """Add Secure / SameSite=Lax to session cookies when HTTPS is in use."""
+        """Ensure session cookies carry SameSite=Lax and, over HTTPS, Secure."""
         response = await handler(request)
-        if not self._should_use_secure_cookies(request):
-            return response
+        add_secure = self._should_use_secure_cookies(request)
+
+        # aiohttp_session writes cookies via response.set_cookie(), which lives in
+        # response.cookies until response.prepare() serializes Set-Cookie headers.
+        cookies = getattr(response, "cookies", None)
+        if cookies:
+            for morsel in cookies.values():
+                if not morsel.get("samesite"):
+                    morsel["samesite"] = "Lax"
+                if add_secure:
+                    morsel["secure"] = True
+
         raw = response.headers.getall("Set-Cookie", [])
-        if not raw:
-            return response
-        response.headers.popall("Set-Cookie", None)
-        for cookie in raw:
-            if "Secure" not in cookie:
-                cookie = f"{cookie}; Secure"
-            if "SameSite" not in cookie:
-                cookie = f"{cookie}; SameSite=Lax"
-            response.headers.add("Set-Cookie", cookie)
+        if raw:
+            response.headers.popall("Set-Cookie", None)
+            for cookie in raw:
+                if add_secure and "Secure" not in cookie:
+                    cookie = f"{cookie}; Secure"
+                if "SameSite" not in cookie:
+                    cookie = f"{cookie}; SameSite=Lax"
+                response.headers.add("Set-Cookie", cookie)
         return response
 
     @web.middleware

@@ -85,6 +85,8 @@ class AsteriskManager:
         # Optional callback(attempted_nodes, successful_nodes) after each multi-node playback
         self.delivery_observer: Callable[[list[int], list[int]], None] | None = None
         self._local_nodes_cache: tuple[float, set[int]] | None = None
+        self._local_nodes_lock = asyncio.Lock()
+        self._is_asterisk_user: bool | None = None
         self._validate_asterisk()
 
     def _validate_asterisk(self) -> None:
@@ -106,7 +108,7 @@ class AsteriskManager:
         *,
         cwd: Path | None = None,
         wait: bool = True,
-        timeout: float | None = None,
+        timeout: float | None = 15.0,
     ) -> tuple[int, str, str]:
         """
         Run an Asterisk CLI command.
@@ -126,13 +128,16 @@ class AsteriskManager:
 
             work_dir = str(cwd) if cwd else "/var/lib/skywarnplus-ng"
 
-            try:
-                import pwd
+            is_asterisk_user = getattr(self, "_is_asterisk_user", None)
+            if is_asterisk_user is None:
+                try:
+                    import pwd
 
-                asterisk_uid = pwd.getpwnam("asterisk").pw_uid
-                is_asterisk_user = os.geteuid() == asterisk_uid
-            except (ImportError, KeyError):
-                is_asterisk_user = os.getenv("USER") == "asterisk"
+                    asterisk_uid = pwd.getpwnam("asterisk").pw_uid
+                    is_asterisk_user = os.geteuid() == asterisk_uid
+                except (ImportError, KeyError):
+                    is_asterisk_user = os.getenv("USER") == "asterisk"
+                self._is_asterisk_user = is_asterisk_user
 
             if is_asterisk_user:
                 command_args = [str(self.asterisk_path), "-rx", command]
@@ -294,19 +299,30 @@ class AsteriskManager:
         cache = self._local_nodes_cache
         if cache and now - cache[0] < LOCAL_NODES_CACHE_SECONDS:
             return cache[1]
-        try:
-            return_code, stdout, _ = await self._run_asterisk_command(
-                "rpt localnodes", timeout=PLAYBACK_COMMAND_TIMEOUT_SECONDS
-            )
-        except AsteriskError:
-            return None
-        if return_code != 0:
-            return None
-        nodes = {int(line.strip()) for line in stdout.splitlines() if line.strip().isdigit()}
-        if not nodes:
-            return None
-        self._local_nodes_cache = (now, nodes)
-        return nodes
+
+        lock = getattr(self, "_local_nodes_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._local_nodes_lock = lock
+
+        async with lock:
+            now = time.monotonic()
+            cache = self._local_nodes_cache
+            if cache and now - cache[0] < LOCAL_NODES_CACHE_SECONDS:
+                return cache[1]
+            try:
+                return_code, stdout, _ = await self._run_asterisk_command(
+                    "rpt localnodes", timeout=PLAYBACK_COMMAND_TIMEOUT_SECONDS
+                )
+            except AsteriskError:
+                return None
+            if return_code != 0:
+                return None
+            nodes = {int(line.strip()) for line in stdout.splitlines() if line.strip().isdigit()}
+            if not nodes:
+                return None
+            self._local_nodes_cache = (time.monotonic(), nodes)
+            return nodes
 
     async def play_audio_on_node(self, node_number: int, audio_path: Path) -> bool:
         """

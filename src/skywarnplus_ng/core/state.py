@@ -483,9 +483,12 @@ class ApplicationState:
             return
 
         cutoff_time = datetime.now(UTC).timestamp() - (max_age_hours * 3600)
+        active_alert_ids = set(state.get("active_alerts", []))
         alerts_to_remove = []
 
         for alert_id, alert_data in state["last_alerts"].items():
+            if alert_id in active_alert_ids:
+                continue
             try:
                 added_at = datetime.fromisoformat(alert_data["added_at"].replace("Z", "+00:00"))
                 if added_at.timestamp() < cutoff_time:
@@ -496,6 +499,7 @@ class ApplicationState:
 
         for alert_id in alerts_to_remove:
             del state["last_alerts"][alert_id]
+            self.prune_alert_tracking(state, alert_id)
 
         if alerts_to_remove:
             logger.info(f"Cleaned up {len(alerts_to_remove)} old alerts")

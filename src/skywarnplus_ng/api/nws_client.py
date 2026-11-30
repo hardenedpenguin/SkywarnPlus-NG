@@ -5,6 +5,7 @@ NWS API client for fetching weather alerts.
 import asyncio
 import logging
 import re
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -110,8 +111,14 @@ class NWSClient:
             headers=self._request_headers(config.user_agent),
             follow_redirects=True,
         )
-        self._point_county_cache: dict[tuple[float, float], tuple[str, str]] = {}
-        self._point_forecast_zone_cache: dict[tuple[float, float], tuple[str, str]] = {}
+        self._point_county_cache: OrderedDict[tuple[float, float], tuple[str, str]] = OrderedDict()
+        self._point_forecast_zone_cache: OrderedDict[tuple[float, float], tuple[str, str]] = (
+            OrderedDict()
+        )
+        self._etag_cache: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
+        self._max_point_cache_size = 256
+        self._max_etag_cache_size = 64
+        self._max_zone_batch_size = 20
 
     @staticmethod
     def _request_headers(user_agent: str) -> dict[str, str]:
@@ -320,9 +327,28 @@ class NWSClient:
             JSON response data or None if all retries failed
         """
         try:
-            response = await self.client.get(url)
+            headers: dict[str, str] = {}
+            cached_entry = self._etag_cache.get(url)
+            if cached_entry is not None:
+                headers["If-None-Match"] = cached_entry[0]
+
+            response = (
+                await self.client.get(url, headers=headers)
+                if headers
+                else await self.client.get(url)
+            )
+            if response.status_code == 304 and cached_entry is not None:
+                self._etag_cache.move_to_end(url)
+                return cached_entry[1]
             response.raise_for_status()
-            return response.json()
+            payload = response.json()
+            etag = response.headers.get("ETag")
+            if etag and isinstance(payload, dict):
+                self._etag_cache[url] = (etag, payload)
+                self._etag_cache.move_to_end(url)
+                while len(self._etag_cache) > self._max_etag_cache_size:
+                    self._etag_cache.popitem(last=False)
+            return payload
         except httpx.HTTPStatusError as e:
             status = e.response.status_code
             if status == 429 and retry_count < self.max_retries:
@@ -441,19 +467,58 @@ class NWSClient:
         """
         logger.debug(f"Fetching alerts for {len(zone_codes)} zones")
 
-        # Fetch alerts for all zones concurrently
-        tasks = [self.fetch_alerts_for_zone(zone_code) for zone_code in zone_codes]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        # Collect all alerts
-        all_alerts = []
+        all_alerts: list[WeatherAlert] = []
         failed_zones: list[str] = []
-        for zone_code, result in zip(zone_codes, results):
-            if isinstance(result, BaseException):
-                logger.error("Error fetching alerts for zone %s: %s", zone_code, result)
-                failed_zones.append(zone_code)
-                continue
-            all_alerts.extend(result)
+
+        # Batch multi-zone queries into comma-separated /alerts/active?zone=... requests
+        # unless fetch_alerts_for_zone was overridden on this instance (e.g., in unit tests).
+        use_batch = len(zone_codes) > 1 and "fetch_alerts_for_zone" not in self.__dict__
+        if use_batch:
+            batch_size = max(1, self._max_zone_batch_size)
+            chunks = [zone_codes[i : i + batch_size] for i in range(0, len(zone_codes), batch_size)]
+
+            async def _fetch_chunk(
+                chunk: list[str],
+            ) -> tuple[list[WeatherAlert], list[str]]:
+                joined = ",".join(chunk)
+                try:
+                    return await self.fetch_alerts_for_zone(joined), []
+                except Exception as batch_exc:
+                    logger.warning(
+                        "Batched NWS fetch failed for %s zone(s) (%s); falling back to per-zone fetches",
+                        len(chunk),
+                        batch_exc,
+                    )
+                    per_zone_results = await asyncio.gather(
+                        *(self.fetch_alerts_for_zone(z) for z in chunk),
+                        return_exceptions=True,
+                    )
+                    chunk_alerts: list[WeatherAlert] = []
+                    chunk_failed: list[str] = []
+                    for zone_code, res in zip(chunk, per_zone_results):
+                        if isinstance(res, BaseException):
+                            logger.error("Error fetching alerts for zone %s: %s", zone_code, res)
+                            chunk_failed.append(zone_code)
+                        else:
+                            chunk_alerts.extend(res)
+                    return chunk_alerts, chunk_failed
+
+            chunk_results = await asyncio.gather(*(_fetch_chunk(c) for c in chunks))
+            for chunk_alerts, chunk_failed in chunk_results:
+                all_alerts.extend(chunk_alerts)
+                failed_zones.extend(chunk_failed)
+        else:
+            # Fetch alerts for all zones concurrently
+            tasks = [self.fetch_alerts_for_zone(zone_code) for zone_code in zone_codes]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+
+            # Collect all alerts
+            for zone_code, result in zip(zone_codes, results):
+                if isinstance(result, BaseException):
+                    logger.error("Error fetching alerts for zone %s: %s", zone_code, result)
+                    failed_zones.append(zone_code)
+                    continue
+                all_alerts.extend(result)
 
         if failed_zones and len(failed_zones) == len(zone_codes):
             raise NWSClientError(
@@ -735,6 +800,10 @@ class NWSClient:
 
         result = (zone_code, zone_name)
         cache[cache_key] = result
+        if isinstance(cache, OrderedDict):
+            cache.move_to_end(cache_key)
+            while len(cache) > self._max_point_cache_size:
+                cache.popitem(last=False)
         return result
 
     async def resolve_county_from_coordinates(

@@ -103,6 +103,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
         self.alertscript_manager: AlertScriptManager | None = None
         self._previous_alert_events: set[str] = set()  # Track previous alert events for transitions
         self._pushover_notifier = None
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         # Result of the most recent _announce_alert call (reason code and nodes attempted)
         self._last_announce_failure: str | None = None
         self._last_announce_targets: list[int] | None = None
@@ -593,12 +594,23 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
 
         if self.notification_manager:
             await self.notification_manager.stop_delivery_processor()
+            await self.notification_manager.close()
         if self._delivery_processor_task and not self._delivery_processor_task.done():
             self._delivery_processor_task.cancel()
             try:
                 await self._delivery_processor_task
             except asyncio.CancelledError:
                 pass
+
+        await self._close_pushover_notifier()
+
+        if self._background_tasks:
+            pending = [t for t in self._background_tasks if not t.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            self._background_tasks.clear()
 
         # Close database connections
         if self.database_manager:
@@ -664,15 +676,21 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
     def _setup_signal_handlers(self) -> None:
         """Set up signal handlers for graceful shutdown."""
 
-        def signal_handler(signum, frame):
+        def _on_signal(signum: int) -> None:
             logger.info(f"Received signal {signum}, initiating shutdown")
-            # Signal the shutdown event instead of creating a task from signal handler
-            # Signal handlers run in a different thread context, so we use an Event
-            # that the main loop is already waiting on
             self._shutdown_event.set()
 
-        signal.signal(signal.SIGINT, signal_handler)
-        signal.signal(signal.SIGTERM, signal_handler)
+        try:
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(sig, _on_signal, sig.value)
+        except (NotImplementedError, RuntimeError):
+            # Fallback for platforms or threads where loop.add_signal_handler is unavailable.
+            def signal_handler(signum, frame):
+                self._shutdown_event.set()
+
+            signal.signal(signal.SIGINT, signal_handler)
+            signal.signal(signal.SIGTERM, signal_handler)
 
     async def _poll_cycle(self) -> None:
         """Execute one polling cycle."""
@@ -789,13 +807,8 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                     logger.error("Failed to save state after poll cycle error: %s", save_exc)
 
     async def _run_geo_hazard_feeds(self) -> None:
-        """Poll every geo-hazard feed, then retry nodes that missed earlier hazard audio."""
-        await self._handle_nhc_advisories()
-        await self._handle_earthquake_events()
-        await self._handle_wildfire_incidents()
-        await self._handle_tsunami_alerts()
-        await self._handle_space_weather_alerts()
-        await self._handle_volcano_notices()
+        """Poll due geo-hazard feeds concurrently, then retry nodes that missed earlier hazard audio."""
+        await self._poll_all_geo_hazard_feeds()
         await self._retry_geo_hazard_nodes()
 
     async def _fetch_alerts(self, county_codes: list[str]) -> list[WeatherAlert] | None:
@@ -935,11 +948,13 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                 # Process alerts through the pipeline
                 processing_results = await self.alert_pipeline.process_alerts(current_alerts)
 
-                # Update analytics
+                # Update analytics (only record newly seen alerts so active alerts aren't double-counted)
                 if self.analytics:
+                    known_alert_ids = set(self.state.get("last_alerts", {}).keys())
                     for result in processing_results:
                         if result.processed:
-                            self.analytics.add_alert(result.alert, result.processing_time_ms)
+                            if result.alert.id not in known_alert_ids:
+                                self.analytics.add_alert(result.alert, result.processing_time_ms)
                         else:
                             self.analytics.add_error("processing_failed")
 
@@ -1176,12 +1191,9 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                     except DatabaseError as e:
                         logger.error(f"Failed to store alert in database: {e}")
 
-                # Broadcast alert update via WebSocket
+                # Broadcast full active alert list via WebSocket (never overwrite with a single alert)
                 if self.web_dashboard:
-                    # Use mode='json' to ensure datetime objects are serialized as ISO strings
-                    await self.web_dashboard.broadcast_update(
-                        "alerts_update", [alert.model_dump(mode="json")]
-                    )
+                    await self.web_dashboard.broadcast_poll_updates(self.get_status())
 
                 alert_processing_ok = True
             except Exception as e:
@@ -1313,7 +1325,9 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
         """
         return self._announce_skip_reason(alert) is None
 
-    def _announce_skip_reason(self, alert: WeatherAlert) -> str | None:
+    def _announce_skip_reason(
+        self, alert: WeatherAlert, *, allow_reannounce: bool = False
+    ) -> str | None:
         """
         Return why an alert should not be voiced, or None if it should be announced.
 
@@ -1324,13 +1338,14 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
         if not self.config.alerts.say_alert:
             return SKIP_VOICE_DISABLED
 
-        # Check if this alert was already announced (prevent duplicates)
-        last_sayalert = self.state.get("last_sayalert", [])
-        if alert.id in last_sayalert:
-            logger.debug(
-                f"Alert {alert.id} ({alert.event}) already announced, skipping duplicate announcement"
-            )
-            return SKIP_ALREADY_ANNOUNCED
+        # Check if this alert was already announced (prevent duplicates unless re-announcing changes)
+        if not allow_reannounce:
+            last_sayalert = self.state.get("last_sayalert", [])
+            if alert.id in last_sayalert:
+                logger.debug(
+                    f"Alert {alert.id} ({alert.event}) already announced, skipping duplicate announcement"
+                )
+                return SKIP_ALREADY_ANNOUNCED
 
         if self.config.tsunami.enabled and self.tsunami_service and is_tsunami_event(alert.event):
             logger.debug(
@@ -1763,7 +1778,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
         logger.info(f"Processing {len(alerts)} alerts with county changes")
 
         for alert in alerts:
-            skip_reason = self._announce_skip_reason(alert)
+            skip_reason = self._announce_skip_reason(alert, allow_reannounce=True)
             if skip_reason is None:
                 announcement_nodes = await self._announce_alert(alert)
                 if announcement_nodes:
@@ -1819,8 +1834,10 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                 county_codes_list,
                 alert.area_desc,
             )
-            county_audio_files = self._get_county_audio_files(
-                county_codes_list, area_desc=alert.area_desc
+            county_audio_files = await asyncio.to_thread(
+                self._get_county_audio_files,
+                county_codes_list,
+                area_desc=alert.area_desc,
             )
             logger.info(
                 "Retrieved %s county audio files for alert %s: %s",
@@ -1995,14 +2012,22 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
             await self._pushover_notifier.__aenter__()
         return self._pushover_notifier
 
-    async def _close_pushover_notifier(self) -> None:
-        notifier = getattr(self, "_pushover_notifier", None)
-        self._pushover_notifier = None
+    async def _close_pushover_notifier(self, notifier: Any | None = None) -> None:
+        if notifier is None:
+            notifier = getattr(self, "_pushover_notifier", None)
+            self._pushover_notifier = None
         if notifier is not None:
             try:
                 await notifier.__aexit__(None, None, None)
             except Exception as exc:
                 logger.debug("PushOver notifier close failed: %s", exc)
+
+    def _track_background_task(self, coro: Any) -> asyncio.Task[Any]:
+        """Schedule and strongly reference a background task until it finishes."""
+        task = asyncio.get_running_loop().create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
 
     async def _notify_geo_hazard_broadcast(self, *, title: str, message: str) -> None:
         """Email/webhook subscribers when a position-based hazard is announced on the air."""
@@ -2064,7 +2089,12 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
             subscriber_result = await self.notification_manager.send_alert_notifications(
                 alert, skip_webhooks=skip_webhooks
             )
-            global_result = await self.notification_manager.send_global_webhook_notifications(alert)
+            if skip_webhooks:
+                global_result = {"success": False, "sent_count": 0}
+            else:
+                global_result = await self.notification_manager.send_global_webhook_notifications(
+                    alert
+                )
 
             webhook_delivered = subscriber_result.get("webhook_success") or global_result.get(
                 "success"
@@ -2121,6 +2151,8 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                 await self._delivery_processor_task
             except asyncio.CancelledError:
                 pass
+        if self.notification_manager:
+            await self.notification_manager.close()
 
         self.notification_manager = build_notification_manager(self.config)
         if self.notification_manager:
@@ -2135,8 +2167,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
     def _schedule_notification_manager_reload(self) -> None:
         """Schedule async notification manager reload from sync config apply."""
         try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(self._reload_notification_manager())
+            self._track_background_task(self._reload_notification_manager())
         except RuntimeError:
             self.notification_manager = build_notification_manager(self.config)
 
@@ -2175,6 +2206,8 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
         if self.audio_manager:
             self.audio_manager.config = config.audio
             self.audio_manager.reload_tts_engine()
+        if self.asterisk_manager:
+            self.asterisk_manager.config = config.asterisk
         if self.tail_message_manager:
             try:
                 self.tail_message_manager.sync_audio_config(config.audio)
@@ -2242,12 +2275,13 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                 self.state.pop("spaceweather_history_seeded", None)
 
         self._schedule_notification_manager_reload()
-        if getattr(self, "_pushover_notifier", None) is not None:
+        old_pushover = getattr(self, "_pushover_notifier", None)
+        self._pushover_notifier = None
+        if old_pushover is not None:
             try:
-                asyncio.get_running_loop().create_task(self._close_pushover_notifier())
+                self._track_background_task(self._close_pushover_notifier(old_pushover))
             except RuntimeError:
                 pass
-        self._pushover_notifier = None
 
     def _update_geographic_filter(self, allowed_counties: list[str]) -> None:
         """Keep the geographic pipeline filter aligned with the current poll counties."""

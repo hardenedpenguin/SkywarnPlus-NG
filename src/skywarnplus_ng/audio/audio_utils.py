@@ -435,8 +435,8 @@ class AudioData:
 
     @staticmethod
     def empty() -> "AudioData":
-        """Create empty audio data."""
-        return AudioData(np.array([], dtype=np.float32), 8000, 1)
+        """Create minimal silent audio data (AudioData requires at least one sample)."""
+        return AudioData(np.zeros(1, dtype=np.float32), 8000, 1)
 
     @staticmethod
     def from_wav(file_path: str) -> "AudioData":

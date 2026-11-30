@@ -103,16 +103,26 @@ class SmsNotifier:
         self.config = config
         self.logger = logging.getLogger(__name__)
         self.session: aiohttp.ClientSession | None = None
+        self._active_contexts = 0
 
     async def __aenter__(self) -> SmsNotifier:
-        self.session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=self.config.timeout_seconds)
-        )
+        self._active_contexts += 1
+        if self.session is None or self.session.closed:
+            self.session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=self.config.timeout_seconds)
+            )
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
-        if self.session:
+        self._active_contexts = max(0, self._active_contexts - 1)
+        if self._active_contexts == 0:
+            await self.close()
+
+    async def close(self) -> None:
+        """Close the underlying HTTP session if open."""
+        if self.session and not self.session.closed:
             await self.session.close()
+        self.session = None
 
     def _auth_header(self) -> str:
         token = base64.b64encode(

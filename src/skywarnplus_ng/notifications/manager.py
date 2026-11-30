@@ -862,9 +862,10 @@ This alert was sent by SkywarnPlus-NG.
 
         notifier = self.push_notifiers[0]
 
-        result = await notifier.send_notification_push(
-            title=delivery.subject, body=delivery.body, device_tokens=[delivery.recipient]
-        )
+        async with notifier as push:
+            result = await push.send_notification_push(
+                title=delivery.subject, body=delivery.body, device_tokens=[delivery.recipient]
+            )
 
         if result.get("success", False):
             self.delivery_queue.update_delivery_status(
@@ -897,6 +898,23 @@ This alert was sent by SkywarnPlus-NG.
                 DeliveryStatus.FAILED,
                 error_message=result.get("error", "Unknown error"),
             )
+
+    async def close(self) -> None:
+        """Close any open HTTP sessions held by configured notifiers."""
+        for notifier in (*self.webhook_notifiers, *self.sms_notifiers):
+            close_fn = getattr(notifier, "close", None)
+            if callable(close_fn):
+                try:
+                    await close_fn()
+                except Exception as exc:
+                    self.logger.debug("Failed to close notifier session: %s", exc)
+        for notifier in self.push_notifiers:
+            session = getattr(notifier, "session", None)
+            if session and not session.closed:
+                try:
+                    await session.close()
+                except Exception as exc:
+                    self.logger.debug("Failed to close push notifier session: %s", exc)
 
     def get_notification_stats(self) -> dict[str, Any]:
         """Get notification system statistics."""
