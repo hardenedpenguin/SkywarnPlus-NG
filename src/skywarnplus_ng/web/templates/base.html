@@ -514,6 +514,15 @@
         [data-theme="light"] .text-xs {
             color: #4b5563 !important;
         }
+
+        /* Keep filled buttons white: the .text-sm/.text-xs rules above match
+           .btn-primary with equal specificity and would otherwise win. */
+        [data-theme="light"] .btn-primary.text-sm,
+        [data-theme="light"] .btn-primary.text-xs,
+        [data-theme="light"] .btn-secondary.text-sm,
+        [data-theme="light"] .btn-secondary.text-xs {
+            color: #ffffff !important;
+        }
     </style>
 </head>
 <body class="bg-gray-50 dark:bg-slate-900 text-gray-900 dark:text-gray-100">
