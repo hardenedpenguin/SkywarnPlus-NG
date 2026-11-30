@@ -8,6 +8,7 @@ import ipaddress
 import logging
 import os
 import secrets
+import stat
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -489,24 +490,37 @@ class WebDashboard(
             self.app.config = self.config
 
         config_path = resolve_config_path(self.config)
+        # Write through symlinks so the link stays intact and later edits to the
+        # target still reach the dashboard.
+        write_path = config_path.resolve() if config_path.exists() else config_path
+        existing_mode = None
+        if write_path.exists():
+            existing_mode = stat.S_IMODE(write_path.stat().st_mode)
         yaml = YAML()
         yaml.preserve_quotes = True
-        with open(config_path, encoding="utf-8") as f:
+        with open(write_path, encoding="utf-8") as f:
             data = yaml.load(f) or {}
         mon = data.setdefault("monitoring", {}).setdefault("http_server", {}).setdefault("auth", {})
         mon["password"] = DoubleQuotedScalarString(password_hash)
-        tmp_path = config_path.with_name(
-            f".{config_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+        tmp_path = write_path.with_name(
+            f".{write_path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
         )
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        write_mode = existing_mode if existing_mode is not None else 0o600
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, write_mode)
         try:
-            os.fchmod(fd, 0o600)
+            os.fchmod(fd, write_mode)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 fd = -1
                 yaml.dump(data, f)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_path, config_path)
+            os.replace(tmp_path, write_path)
+            # Ensure the rename itself survives a crash.
+            dir_fd = os.open(str(write_path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         except Exception:
             if fd >= 0:
                 try:
@@ -518,7 +532,7 @@ class WebDashboard(
             except OSError:
                 pass
             raise
-        logger.info("Persisted hashed dashboard auth password to %s", config_path)
+        logger.info("Persisted hashed dashboard auth password to %s", write_path)
 
     def _should_use_secure_cookies(self, request: Request) -> bool:
         auth = self.config.monitoring.http_server.auth
@@ -716,9 +730,16 @@ class WebDashboard(
         if raw:
             response.headers.popall("Set-Cookie", None)
             for cookie in raw:
-                if add_secure and "Secure" not in cookie:
+                # Inspect attributes after the first ';', not the cookie value
+                # (encrypted session values can contain "Secure"/"SameSite" by chance).
+                attrs = [part.strip().lower() for part in cookie.split(";")[1:]]
+                has_secure = any(attr == "secure" or attr.startswith("secure=") for attr in attrs)
+                has_samesite = any(
+                    attr.startswith("samesite=") or attr == "samesite" for attr in attrs
+                )
+                if add_secure and not has_secure:
                     cookie = f"{cookie}; Secure"
-                if "SameSite" not in cookie:
+                if not has_samesite:
                     cookie = f"{cookie}; SameSite=Lax"
                 response.headers.add("Set-Cookie", cookie)
         return response

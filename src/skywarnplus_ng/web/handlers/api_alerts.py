@@ -124,54 +124,63 @@ class AlertsApiMixin:
                 if not audio_path or not audio_path.exists():
                     return None
 
-                ext = audio_path.suffix.lower()
-                if ext in [".ulaw", ".ul"]:
-                    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_wav:
-                        temp_wav_path = Path(temp_wav.name)
-                    try:
-                        subprocess.run(
-                            [
-                                "ffmpeg",
-                                "-y",
-                                "-f",
-                                "mulaw",
-                                "-ar",
-                                "8000",
-                                "-ac",
-                                "1",
-                                "-i",
-                                str(audio_path),
-                                str(temp_wav_path),
-                            ],
-                            check=True,
-                            capture_output=True,
-                            timeout=30,
-                            text=True,
-                        )
-                        return ("audio/wav", temp_wav_path.read_bytes(), True)
-                    except subprocess.CalledProcessError as e:
-                        logger.error(
-                            f"Failed to convert ulaw to WAV: {e.stderr if e.stderr else 'Unknown error'}"
-                        )
-                        return ("application/octet-stream", audio_path.read_bytes(), False)
-                    except Exception as conv_e:
-                        logger.error(f"Error during ulaw conversion: {conv_e}")
-                        return ("application/octet-stream", audio_path.read_bytes(), False)
-                    finally:
+                try:
+                    ext = audio_path.suffix.lower()
+                    if ext in [".ulaw", ".ul"]:
+                        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_wav:
+                            temp_wav_path = Path(temp_wav.name)
                         try:
-                            temp_wav_path.unlink(missing_ok=True)
-                        except Exception:
-                            pass
+                            subprocess.run(
+                                [
+                                    "ffmpeg",
+                                    "-y",
+                                    "-f",
+                                    "mulaw",
+                                    "-ar",
+                                    "8000",
+                                    "-ac",
+                                    "1",
+                                    "-i",
+                                    str(audio_path),
+                                    str(temp_wav_path),
+                                ],
+                                check=True,
+                                capture_output=True,
+                                timeout=30,
+                                text=True,
+                            )
+                            return ("audio/wav", temp_wav_path.read_bytes(), True)
+                        except subprocess.CalledProcessError as e:
+                            logger.error(
+                                "Failed to convert ulaw to WAV: %s",
+                                e.stderr if e.stderr else "Unknown error",
+                            )
+                            return None
+                        except Exception as conv_e:
+                            logger.error("Error during ulaw conversion: %s", conv_e)
+                            return None
+                        finally:
+                            try:
+                                temp_wav_path.unlink(missing_ok=True)
+                            except Exception:
+                                pass
 
-                if ext in [".mp3"]:
-                    ctype = "audio/mpeg"
-                elif ext in [".wav"]:
-                    ctype = "audio/wav"
-                elif ext in [".ogg"]:
-                    ctype = "audio/ogg"
-                else:
-                    ctype = "application/octet-stream"
-                return (ctype, audio_path.read_bytes(), True)
+                    if ext in [".mp3"]:
+                        ctype = "audio/mpeg"
+                    elif ext in [".wav"]:
+                        ctype = "audio/wav"
+                    elif ext in [".ogg"]:
+                        ctype = "audio/ogg"
+                    else:
+                        ctype = "application/octet-stream"
+                    return (ctype, audio_path.read_bytes(), True)
+                finally:
+                    # Preview path owns this generated file; remove after reading so
+                    # UUID-suffixed cache misses do not accumulate in temp_dir.
+                    try:
+                        audio_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
             async with key_lock:
                 cached = cache.get(cache_key)

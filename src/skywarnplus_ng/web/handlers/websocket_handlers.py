@@ -152,7 +152,14 @@ class WebsocketHandlersMixin:
                 try:
                     await asyncio.wait_for(ws.close(), timeout=2.0)
                 except Exception:
-                    pass
+                    # Graceful close can time out while a handler is still blocked;
+                    # abort the transport so the peer cannot linger past the client cap.
+                    try:
+                        transport = getattr(getattr(ws, "_req", None), "transport", None)
+                        if transport is not None and not transport.is_closing():
+                            transport.abort()
+                    except Exception:
+                        pass
                 return ws
             except Exception as e:
                 logger.debug("WebSocket send failed, removing client: %s", e)

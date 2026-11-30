@@ -116,6 +116,9 @@ class ConfigApiMixin:
         config_path = resolve_config_path(self.config)
         new_config = AppConfig.from_yaml(config_path)
         self.config = new_config
+        cache = getattr(self, "_alert_audio_preview_cache", None)
+        if cache is not None:
+            cache.clear()
         if self.app:
             self.app.apply_runtime_config(new_config)
         return config_path

@@ -473,7 +473,11 @@ class NWSClient:
 
         # Batch multi-zone queries into comma-separated /alerts/active?zone=... requests
         # unless fetch_alerts_for_zone was overridden on this instance (e.g., in unit tests).
-        use_batch = len(zone_codes) > 1 and "fetch_alerts_for_zone" not in self.__dict__
+        # Keep the per-zone path when deduplicate=False so an alert covering multiple
+        # requested zones still appears once per zone (batching collapses duplicate IDs).
+        use_batch = (
+            len(zone_codes) > 1 and deduplicate and "fetch_alerts_for_zone" not in self.__dict__
+        )
         if use_batch:
             batch_size = max(1, self._max_zone_batch_size)
             chunks = [zone_codes[i : i + batch_size] for i in range(0, len(zone_codes), batch_size)]

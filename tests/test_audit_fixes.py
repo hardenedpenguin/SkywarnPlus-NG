@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -122,9 +123,16 @@ async def test_session_cookie_flags_applied_and_api_401_under_base_path(tmp_path
             json={"username": "admin", "password": "secret-pass"},
         )
         assert login_http.status == 200
+
+        def _cookie_attr_flags(header: str) -> tuple[bool, bool]:
+            attrs = [part.strip().lower() for part in header.split(";")[1:]]
+            has_secure = any(a == "secure" or a.startswith("secure=") for a in attrs)
+            has_samesite = any(a == "samesite" or a.startswith("samesite=") for a in attrs)
+            return has_secure, has_samesite
+
         http_cookies = login_http.headers.getall("Set-Cookie", [])
-        assert any("SameSite=Lax" in c for c in http_cookies)
-        assert not any("Secure" in c for c in http_cookies)
+        assert any(_cookie_attr_flags(c)[1] for c in http_cookies)
+        assert not any(_cookie_attr_flags(c)[0] for c in http_cookies)
 
         # Login over HTTPS proxy sets both Secure and SameSite=Lax
         login_https = await client.post(
@@ -134,7 +142,7 @@ async def test_session_cookie_flags_applied_and_api_401_under_base_path(tmp_path
         )
         assert login_https.status == 200
         https_cookies = login_https.headers.getall("Set-Cookie", [])
-        assert any("SameSite=Lax" in c and "Secure" in c for c in https_cookies)
+        assert any(all(_cookie_attr_flags(c)) for c in https_cookies)
 
 
 @pytest.mark.asyncio
@@ -456,7 +464,10 @@ async def test_websocket_broadcast_closes_timed_out_client(monkeypatch: pytest.M
 
     handler = WebsocketHandlersMixin()
     slow_ws = MagicMock()
-    slow_ws.close = AsyncMock()
+    slow_ws.close = AsyncMock(side_effect=TimeoutError())
+    transport = MagicMock()
+    transport.is_closing.return_value = False
+    slow_ws._req = MagicMock(transport=transport)
 
     async def stall(_msg: str) -> None:
         await asyncio.sleep(10)
@@ -475,3 +486,38 @@ async def test_websocket_broadcast_closes_timed_out_client(monkeypatch: pytest.M
     await handler.broadcast_update("status_update", {"ok": True})
     assert slow_ws not in handler.websocket_clients
     slow_ws.close.assert_awaited_once()
+    transport.abort.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_fetch_alerts_deduplicate_false_keeps_per_zone_duplicates() -> None:
+    client = NWSClient(NWSApiConfig())
+    shared = MagicMock()
+    shared.id = "urn:shared"
+
+    async def fake_zone(zone_code: str):
+        return [shared]
+
+    client.fetch_alerts_for_zone = fake_zone  # type: ignore[method-assign]
+    alerts, failed = await client.fetch_alerts_for_zones(["TXC039", "TXC201"], deduplicate=False)
+    assert failed == []
+    assert len(alerts) == 2
+    assert alerts[0] is shared and alerts[1] is shared
+
+
+def test_persist_dashboard_password_preserves_symlink_and_mode(tmp_path: Path) -> None:
+    target = tmp_path / "real-config.yaml"
+    target.write_text('monitoring:\n  http_server:\n    auth:\n      password: "plain"\n')
+    target.chmod(0o640)
+    link = tmp_path / "config.yaml"
+    link.symlink_to(target)
+
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    cfg.config_file = link
+    dash = WebDashboard(SkywarnPlusApplication(cfg), cfg)
+    dash._persist_dashboard_auth_password("$2b$12$hashedpasswordvaluexxxxx")
+
+    assert link.is_symlink()
+    assert link.resolve() == target.resolve()
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert "hashedpasswordvalue" in target.read_text()

@@ -3,6 +3,7 @@ Database manager for SkywarnPlus-NG.
 """
 
 import logging
+import os
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -613,12 +614,23 @@ class DatabaseManager:
                     raise DatabaseError(f"Database file not found: {db_file}")
 
                 def _online_sqlite_backup(src: Path, dst: Path) -> None:
-                    with (
-                        closing(sqlite3.connect(str(src))) as src_conn,
-                        closing(sqlite3.connect(str(dst))) as dst_conn,
-                    ):
-                        with src_conn, dst_conn:
-                            src_conn.backup(dst_conn)
+                    # Write outside the retention glob until backup succeeds so a
+                    # failed attempt is not kept (and does not displace a valid one).
+                    tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}")
+                    try:
+                        with (
+                            closing(sqlite3.connect(str(src))) as src_conn,
+                            closing(sqlite3.connect(str(tmp))) as dst_conn,
+                        ):
+                            with src_conn, dst_conn:
+                                src_conn.backup(dst_conn)
+                        os.replace(tmp, dst)
+                    except Exception:
+                        try:
+                            tmp.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
 
                 await asyncio.to_thread(_online_sqlite_backup, db_file, backup_path)
                 logger.info(f"Database backup created: {backup_path}")
