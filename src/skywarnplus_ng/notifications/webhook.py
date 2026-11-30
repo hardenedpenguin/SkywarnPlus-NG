@@ -538,9 +538,15 @@ class WebhookNotifier:
             "source": "SkywarnPlus-NG",
         }
 
+    async def close(self) -> None:
+        """Close the underlying HTTP session if open."""
+        if self.session and not self.session.closed:
+            await self.session.close()
+        self.session = None
+
     async def _send_webhook(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Send webhook with retry logic."""
-        if not self.session:
+        if not self.session or self.session.closed:
             self.session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=self.config.timeout_seconds)
             )
@@ -553,6 +559,7 @@ class WebhookNotifier:
                     self.config.webhook_url,
                     json=payload,
                     headers={"Content-Type": "application/json"},
+                    allow_redirects=False,
                 ) as response:
                     # Accept 200 (OK) and 204 (No Content) as success
                     # Discord webhooks return 204 on success

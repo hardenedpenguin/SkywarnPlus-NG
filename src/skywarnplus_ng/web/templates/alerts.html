@@ -325,7 +325,7 @@
                         
                         ${renderAnnouncementOutcome(alert.announcement_outcome)}
                         <div class="text-xs text-gray-500 dark:text-gray-400">
-                            ID: ${alert.id}
+                            ID: ${escHtml(alert.id)}
                         </div>
                     </div>
                 </div>
@@ -334,7 +334,7 @@
                 ${alert.instruction ? `
                     <div class="border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
                         <h4 class="text-sm font-medium text-gray-900 dark:text-white mb-2">Instructions</h4>
-                        <p class="text-sm text-gray-600 dark:text-gray-400">${alert.instruction}</p>
+                        <p class="text-sm text-gray-600 dark:text-gray-400">${escHtml(alert.instruction)}</p>
                     </div>
                 ` : ''}
             </div>

@@ -4,7 +4,7 @@ Alert analytics and reporting system for SkywarnPlus-NG.
 
 import logging
 import statistics
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -117,9 +117,9 @@ class AlertAnalytics:
 
     def __init__(self):
         self.logger = logging.getLogger(__name__)
-        self._alert_history: list[WeatherAlert] = []
+        self._alert_history: deque[WeatherAlert] = deque(maxlen=10000)
         # (recorded_at, duration_ms) so durations can be filtered by time period
-        self._processing_times: list[tuple] = []
+        self._processing_times: deque[tuple[datetime, float]] = deque(maxlen=10000)
         self._error_counts: dict[str, int] = defaultdict(int)
 
     def add_alert(self, alert: WeatherAlert, processing_time_ms: float | None = None) -> None:
@@ -129,12 +129,9 @@ class AlertAnalytics:
         if processing_time_ms is not None:
             self._processing_times.append((datetime.now(UTC), processing_time_ms))
 
-        # Keep only last 10000 alerts to prevent memory issues
-        if len(self._alert_history) > 10000:
-            self._alert_history = self._alert_history[-10000:]
-
-        if len(self._processing_times) > 10000:
-            self._processing_times = self._processing_times[-10000:]
+    def get_recorded_alert_ids(self) -> set[str]:
+        """Return alert IDs currently recorded in this analytics instance."""
+        return {alert.id for alert in self._alert_history}
 
     def add_error(self, error_type: str) -> None:
         """Add an error to the analytics."""

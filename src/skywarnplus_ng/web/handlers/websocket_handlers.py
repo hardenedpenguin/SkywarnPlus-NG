@@ -135,19 +135,40 @@ class WebsocketHandlersMixin:
             logger.debug(f"Data type: {type(data)}, Data: {data}")
             return  # Skip sending if we can't serialize
 
-        # Send to all connected clients
-        disconnected = set()
-        for ws in self.websocket_clients:
+        # Snapshot client set to avoid RuntimeError if clients connect/disconnect mid-broadcast,
+        # and send concurrently with a per-client timeout so slow peers cannot stall broadcast.
+        clients = list(self.websocket_clients)
+        if not clients:
+            return
+
+        async def _send_one(ws: Any) -> Any | None:
             try:
-                await ws.send_str(message)
+                await asyncio.wait_for(ws.send_str(message), timeout=5.0)
+                return None
             except ConnectionClosed:
-                disconnected.add(ws)
+                return ws
+            except TimeoutError:
+                logger.debug("WebSocket send timed out, closing and removing client")
+                try:
+                    await asyncio.wait_for(ws.close(), timeout=2.0)
+                except Exception:
+                    # Graceful close can time out while a handler is still blocked;
+                    # abort the transport so the peer cannot linger past the client cap.
+                    try:
+                        transport = getattr(getattr(ws, "_req", None), "transport", None)
+                        if transport is not None and not transport.is_closing():
+                            transport.abort()
+                    except Exception:
+                        pass
+                return ws
             except Exception as e:
                 logger.debug("WebSocket send failed, removing client: %s", e)
-                disconnected.add(ws)
+                return ws
 
-        # Remove disconnected clients
-        self.websocket_clients -= disconnected
+        results = await asyncio.gather(*(_send_one(ws) for ws in clients))
+        disconnected = {ws for ws in results if ws is not None}
+        if disconnected:
+            self.websocket_clients -= disconnected
 
     async def broadcast_poll_updates(self, status: dict[str, Any]) -> None:
         """After a successful NWS poll: status plus full alert list for live dashboard cards."""

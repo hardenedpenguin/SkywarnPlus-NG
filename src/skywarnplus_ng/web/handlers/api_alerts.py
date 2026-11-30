@@ -4,9 +4,14 @@ Alerts API handlers mixin.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import subprocess
+import tempfile
+from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from aiohttp import web
 from aiohttp.web import Request, Response
@@ -74,107 +79,135 @@ class AlertsApiMixin:
                 }
                 alert_model = WeatherAlert(**minimal)
 
-            # Get county audio files if county names are enabled (same logic as _announce_alert)
-            county_audio_files = None
-            if self.app.config.alerts.with_county_names:
-                county_codes_list = getattr(alert_model, "county_codes", []) or []
-                area_desc = getattr(alert_model, "area_desc", None)
-                if county_codes_list:
-                    county_audio_files = self.app._get_county_audio_files(
-                        county_codes_list, area_desc=area_desc
-                    )
-
-            # Generate audio file with county audio if enabled; include CAP description for preview
-            audio_path = self.app.audio_manager.generate_alert_audio(
-                alert_model,
-                county_audio_files=county_audio_files,
-                include_cap_description=True,
+            cache: OrderedDict[tuple[Any, ...], tuple[str, bytes]] = getattr(
+                self, "_alert_audio_preview_cache", None
             )
-            if not audio_path or not audio_path.exists():
-                return web.json_response({"error": "Failed to generate audio"}, status=500)
+            if cache is None:
+                cache = OrderedDict()
+                self._alert_audio_preview_cache = cache
 
-            # Determine content type from extension
-            ext = audio_path.suffix.lower()
+            cache_key = (
+                alert_id,
+                alert_data.get("updated_at") or alert_data.get("sent") or "",
+                bool(self.app.config.alerts.with_county_names),
+            )
+            cached = cache.get(cache_key)
+            if cached is not None:
+                cache.move_to_end(cache_key)
+                content_type, payload = cached
+                return web.Response(body=payload, headers={"Content-Type": content_type})
 
-            # Convert ulaw to WAV for browser compatibility (browsers can't play ulaw)
-            if ext in [".ulaw", ".ul"]:
-                import subprocess
-                import tempfile
+            locks: dict[str, asyncio.Lock] = getattr(self, "_alert_audio_locks", None)  # type: ignore[assignment]
+            if locks is None:
+                locks = {}
+                self._alert_audio_locks = locks
+            key_lock = locks.get(alert_id)
+            if key_lock is None:
+                key_lock = asyncio.Lock()
+                locks[alert_id] = key_lock
 
-                # Create temporary WAV file for conversion
-                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_wav:
-                    temp_wav_path = Path(temp_wav.name)
+            def _build_preview_audio() -> tuple[str, bytes, bool] | None:
+                county_audio_files = None
+                if self.app.config.alerts.with_county_names:
+                    county_codes_list = getattr(alert_model, "county_codes", []) or []
+                    area_desc = getattr(alert_model, "area_desc", None)
+                    if county_codes_list:
+                        county_audio_files = self.app._get_county_audio_files(
+                            county_codes_list, area_desc=area_desc
+                        )
+
+                audio_path = self.app.audio_manager.generate_alert_audio(
+                    alert_model,
+                    county_audio_files=county_audio_files,
+                    include_cap_description=True,
+                )
+                if not audio_path or not audio_path.exists():
+                    return None
 
                 try:
-                    # Convert ulaw to WAV using ffmpeg
-                    subprocess.run(
-                        [
-                            "ffmpeg",
-                            "-y",
-                            "-f",
-                            "mulaw",  # Input format: mulaw
-                            "-ar",
-                            "8000",  # Sample rate: 8kHz (standard for ulaw)
-                            "-ac",
-                            "1",  # Channels: mono
-                            "-i",
-                            str(audio_path),
-                            str(temp_wav_path),
-                        ],
-                        check=True,
-                        capture_output=True,
-                        timeout=30,
-                        text=True,
-                    )
+                    ext = audio_path.suffix.lower()
+                    if ext in [".ulaw", ".ul"]:
+                        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_wav:
+                            temp_wav_path = Path(temp_wav.name)
+                        try:
+                            subprocess.run(
+                                [
+                                    "ffmpeg",
+                                    "-y",
+                                    "-f",
+                                    "mulaw",
+                                    "-ar",
+                                    "8000",
+                                    "-ac",
+                                    "1",
+                                    "-i",
+                                    str(audio_path),
+                                    str(temp_wav_path),
+                                ],
+                                check=True,
+                                capture_output=True,
+                                timeout=30,
+                                text=True,
+                            )
+                            return ("audio/wav", temp_wav_path.read_bytes(), True)
+                        except subprocess.CalledProcessError as e:
+                            logger.error(
+                                "Failed to convert ulaw to WAV: %s",
+                                e.stderr if e.stderr else "Unknown error",
+                            )
+                            return None
+                        except Exception as conv_e:
+                            logger.error("Error during ulaw conversion: %s", conv_e)
+                            return None
+                        finally:
+                            try:
+                                temp_wav_path.unlink(missing_ok=True)
+                            except Exception:
+                                pass
 
-                    # Read the converted WAV file into memory
-                    wav_data = temp_wav_path.read_bytes()
-
-                    # Clean up temp file
+                    if ext in [".mp3"]:
+                        ctype = "audio/mpeg"
+                    elif ext in [".wav"]:
+                        ctype = "audio/wav"
+                    elif ext in [".ogg"]:
+                        ctype = "audio/ogg"
+                    else:
+                        ctype = "application/octet-stream"
+                    return (ctype, audio_path.read_bytes(), True)
+                finally:
+                    # Preview path owns this generated file; remove after reading so
+                    # UUID-suffixed cache misses do not accumulate in temp_dir.
                     try:
-                        temp_wav_path.unlink(missing_ok=True)
-                    except Exception:
+                        audio_path.unlink(missing_ok=True)
+                    except OSError:
                         pass
 
-                    # Return WAV data as response
-                    return web.Response(body=wav_data, headers={"Content-Type": "audio/wav"})
-                except subprocess.CalledProcessError as e:
-                    logger.error(
-                        f"Failed to convert ulaw to WAV: {e.stderr if e.stderr else 'Unknown error'}"
-                    )
-                    # Clean up temp file
-                    try:
-                        temp_wav_path.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-                    # Fallback: try to return original file anyway
-                    return web.FileResponse(
-                        path=str(audio_path), headers={"Content-Type": "application/octet-stream"}
-                    )
-                except Exception as conv_e:
-                    logger.error(f"Error during ulaw conversion: {conv_e}")
-                    # Clean up temp file on error
-                    try:
-                        temp_wav_path.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-                    # Fallback: return original file
-                    return web.FileResponse(
-                        path=str(audio_path), headers={"Content-Type": "application/octet-stream"}
-                    )
+            async with key_lock:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    cache.move_to_end(cache_key)
+                    content_type, payload = cached
+                    return web.Response(body=payload, headers={"Content-Type": content_type})
 
-            # Handle other formats
-            if ext in [".mp3"]:
-                content_type = "audio/mpeg"
-            elif ext in [".wav"]:
-                content_type = "audio/wav"
-            elif ext in [".ogg"]:
-                content_type = "audio/ogg"
-            else:
-                content_type = "application/octet-stream"
+                built = await asyncio.to_thread(_build_preview_audio)
+                if built is None:
+                    return web.json_response({"error": "Failed to generate audio"}, status=500)
 
-            # Stream file to client
-            return web.FileResponse(path=str(audio_path), headers={"Content-Type": content_type})
+                content_type, payload, cacheable = built
+                if cacheable:
+                    cache[cache_key] = (content_type, payload)
+                    cache.move_to_end(cache_key)
+                    while len(cache) > 32:
+                        cache.popitem(last=False)
+
+            if len(locks) > 64:
+                for stale_key in [k for k, lk in list(locks.items()) if not lk.locked()]:
+                    if stale_key != alert_id:
+                        locks.pop(stale_key, None)
+                    if len(locks) <= 64:
+                        break
+
+            return web.Response(body=payload, headers={"Content-Type": content_type})
         except Exception as e:
             logger.error(f"Error generating alert audio: {e}", exc_info=True)
             return web.json_response({"error": str(e)}, status=500)
@@ -185,9 +218,14 @@ class AlertsApiMixin:
             if not self.app.database_manager:
                 return web.json_response({"error": "Database not available"}, status=503)
 
-            # Get query parameters
-            limit = int(request.query.get("limit", 100))
-            hours = int(request.query.get("hours", 24))
+            # Get and validate query parameters
+            try:
+                limit = int(request.query.get("limit", 100))
+                hours = int(request.query.get("hours", 24))
+            except ValueError:
+                return web.json_response({"error": "limit and hours must be integers"}, status=400)
+            limit = max(1, min(limit, 500))
+            hours = max(1, min(hours, 8760))
 
             # Get alerts from database
             alerts = await self.app.database_manager.get_recent_alerts(limit=limit, hours=hours)

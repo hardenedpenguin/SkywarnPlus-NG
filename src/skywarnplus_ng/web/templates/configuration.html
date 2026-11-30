@@ -3605,7 +3605,7 @@
         const row = document.createElement('div');
         row.className = 'flex items-center space-x-2 mb-2';
         row.innerHTML = `
-            <input type="text" name="asterisk.courtesy_tones.ct_alerts[${index}]" value="${alert}" 
+            <input type="text" name="asterisk.courtesy_tones.ct_alerts[${index}]" value="${escHtml(alert)}" 
                    class="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100"
                    placeholder="e.g., Tornado Warning, *Warning">
             <button type="button" onclick="removeCTAlertRow(this)" class="btn-secondary text-sm">
@@ -3647,7 +3647,7 @@
         row.className = 'border border-gray-200 dark:border-gray-700 rounded-lg p-4 mb-4';
         row.innerHTML = `
             <div class="flex items-center justify-between mb-3">
-                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">${ctKey}</label>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">${escHtml(ctKey)}</label>
                 <button type="button" onclick="removeCTToneRow(this)" class="btn-secondary text-sm">
                     <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
                         <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"></path>
@@ -3657,13 +3657,13 @@
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                     <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Normal Mode Tone</label>
-                    <input type="text" name="asterisk.courtesy_tones.tones.${ctKey}.Normal" value="${normalTone}" 
+                    <input type="text" name="asterisk.courtesy_tones.tones.${escHtml(ctKey)}.Normal" value="${escHtml(normalTone)}" 
                            class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100"
                            placeholder="e.g., Boop.ulaw">
                 </div>
                 <div>
                     <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">WX Mode Tone</label>
-                    <input type="text" name="asterisk.courtesy_tones.tones.${ctKey}.WX" value="${wxTone}" 
+                    <input type="text" name="asterisk.courtesy_tones.tones.${escHtml(ctKey)}.WX" value="${escHtml(wxTone)}" 
                            class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100"
                            placeholder="e.g., Stardust.ulaw">
                 </div>
@@ -3697,7 +3697,7 @@
         const row = document.createElement('div');
         row.className = 'flex items-center space-x-2 mb-2';
         row.innerHTML = `
-            <input type="text" name="asterisk.id_change.id_alerts[${index}]" value="${alert}" 
+            <input type="text" name="asterisk.id_change.id_alerts[${index}]" value="${escHtml(alert)}" 
                    class="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100"
                    placeholder="e.g., Tornado Warning, *Warning">
             <button type="button" onclick="removeIDAlertRow(this)" class="btn-secondary text-sm">
@@ -3734,7 +3734,7 @@
         const row = document.createElement('div');
         row.className = 'flex items-center space-x-2 mb-2';
         row.innerHTML = `
-            <input type="text" name="filtering.blocked_events[${index}]" value="${event}" 
+            <input type="text" name="filtering.blocked_events[${index}]" value="${escHtml(event)}" 
                    class="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100">
             <button type="button" onclick="removeBlockedEventRow(this)" class="btn-secondary text-sm">
                 <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
@@ -3915,7 +3915,7 @@
         const row = document.createElement('div');
         row.className = 'flex items-center space-x-2 mb-2';
         row.innerHTML = `
-            <input type="text" name="filtering.say_alert_blocked[${index}]" value="${event}" 
+            <input type="text" name="filtering.say_alert_blocked[${index}]" value="${escHtml(event)}" 
                    class="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100">
             <button type="button" onclick="removeSayAlertBlockedRow(this)" class="btn-secondary text-sm">
                 <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
@@ -3950,7 +3950,7 @@
         const row = document.createElement('div');
         row.className = 'flex items-center space-x-2 mb-2';
         row.innerHTML = `
-            <input type="text" name="filtering.tail_message_blocked[${index}]" value="${event}" 
+            <input type="text" name="filtering.tail_message_blocked[${index}]" value="${escHtml(event)}" 
                    class="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100">
             <button type="button" onclick="removeTailMessageBlockedRow(this)" class="btn-secondary text-sm">
                 <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
@@ -4516,12 +4516,18 @@
                 : 'bg-red-100 text-red-800';
         
                 row.innerHTML = `
-                    <td data-label="Name" class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-white">${subscriber.name}<div class="text-xs text-gray-500 dark:text-gray-400">${subscriber.email}</div></td>
-                    <td data-label="Status" class="px-6 py-4 whitespace-nowrap"><span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${badgeClasses}">${status}</span></td>
-                    <td data-label="Methods" class="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">${methods}</td>
-                    <td data-label="Counties" class="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">${counties}</td>
-                    <td data-label="Actions" class="px-6 py-4 whitespace-nowrap text-sm font-medium"><button type="button" onclick="editSubscriber('${subscriber.subscriber_id}')" class="text-blue-600 hover:text-blue-900 mr-3">Edit</button><button type="button" onclick="deleteSubscriber('${subscriber.subscriber_id}')" class="text-red-600 hover:text-red-900">Delete</button></td>
+                    <td data-label="Name" class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-white">${escHtml(subscriber.name)}<div class="text-xs text-gray-500 dark:text-gray-400">${escHtml(subscriber.email)}</div></td>
+                    <td data-label="Status" class="px-6 py-4 whitespace-nowrap"><span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${badgeClasses}">${escHtml(status)}</span></td>
+                    <td data-label="Methods" class="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">${escHtml(methods)}</td>
+                    <td data-label="Counties" class="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-300">${escHtml(counties)}</td>
+                    <td data-label="Actions" class="px-6 py-4 whitespace-nowrap text-sm font-medium"><button type="button" data-action="edit-subscriber" data-subscriber-id="${escHtml(subscriber.subscriber_id)}" class="text-blue-600 hover:text-blue-900 mr-3">Edit</button><button type="button" data-action="delete-subscriber" data-subscriber-id="${escHtml(subscriber.subscriber_id)}" class="text-red-600 hover:text-red-900">Delete</button></td>
                 `;
+        row.querySelector('[data-action="edit-subscriber"]')?.addEventListener('click', (e) => {
+            editSubscriber(e.currentTarget.dataset.subscriberId);
+        });
+        row.querySelector('[data-action="delete-subscriber"]')?.addEventListener('click', (e) => {
+            deleteSubscriber(e.currentTarget.dataset.subscriberId);
+        });
         return row;
     }
     
@@ -4766,24 +4772,30 @@
         card.innerHTML = `
                             <div class="flex justify-between items-start mb-2">
                 <div>
-                                <h4 class="text-sm font-medium text-gray-900 dark:text-white">${template.name || 'Unnamed Template'}</h4>
-                    <p class="text-xs text-gray-500 dark:text-gray-300">${template.description || 'No description provided'}</p>
+                                <h4 class="text-sm font-medium text-gray-900 dark:text-white">${escHtml(template.name || 'Unnamed Template')}</h4>
+                    <p class="text-xs text-gray-500 dark:text-gray-300">${escHtml(template.description || 'No description provided')}</p>
                 </div>
                                 <span class="px-2 py-1 text-xs font-semibold rounded-full bg-blue-100 text-blue-800">
-                    ${typeLabel}
+                    ${escHtml(typeLabel)}
                                 </span>
                             </div>
-            <p class="text-xs text-gray-600 dark:text-gray-300 mb-2">Format: ${formatLabel}${template.is_default ? ' • Default' : ''}</p>
+            <p class="text-xs text-gray-600 dark:text-gray-300 mb-2">Format: ${escHtml(formatLabel)}${template.is_default ? ' • Default' : ''}</p>
                             <div class="flex justify-between items-center">
                 <span class="px-2 py-1 text-xs font-semibold rounded-full ${statusBadge}">
                                     ${template.enabled ? 'Enabled' : 'Disabled'}
                                 </span>
                 <div class="flex space-x-3 text-sm">
-                    <button type="button" onclick="editTemplate('${template.id}')" class="text-blue-600 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-200">Edit</button>
-                    <button type="button" onclick="deleteTemplate('${template.id}', ${template.is_default})" class="${deleteClasses}" ${deleteDisabled}>Delete</button>
+                    <button type="button" data-action="edit-template" data-template-id="${escHtml(template.id)}" class="text-blue-600 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-200">Edit</button>
+                    <button type="button" data-action="delete-template" data-template-id="${escHtml(template.id)}" data-is-default="${Boolean(template.is_default)}" class="${deleteClasses}" ${deleteDisabled}>Delete</button>
                                 </div>
                             </div>
                         `;
+        card.querySelector('[data-action="edit-template"]')?.addEventListener('click', (e) => {
+            editTemplate(e.currentTarget.dataset.templateId);
+        });
+        card.querySelector('[data-action="delete-template"]')?.addEventListener('click', (e) => {
+            deleteTemplate(e.currentTarget.dataset.templateId, e.currentTarget.dataset.isDefault === 'true');
+        });
         return card;
     }
     

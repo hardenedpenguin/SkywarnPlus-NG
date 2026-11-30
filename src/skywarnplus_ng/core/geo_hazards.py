@@ -5,6 +5,7 @@ Geo-hazard voice announcements (NHC, USGS, wildfire, tsunami, space weather, vol
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -153,6 +154,97 @@ class GeoHazardAnnouncerMixin:
             title=lambda n: f"Volcano: {n.name}",
         )
 
+    def _geo_hazard_feed_specs(self) -> list[dict[str, Any]]:
+        """Return descriptor dicts for all six geo-hazard feeds."""
+        return [
+            {
+                "kind": "nhc",
+                "service": self.nhc_service,
+                "key": lambda a: a.advisory_key,
+                "describe": lambda a: f"NHC advisory {a.advisory_key} ({a.name})",
+                "speech": self._cyclone_speech,
+                "title": lambda a: f"Tropical Cyclone: {a.name}",
+            },
+            {
+                "kind": "earthquake",
+                "service": self.earthquake_service,
+                "key": lambda e: e.announcement_key,
+                "describe": lambda e: f"earthquake {e.event_id} (M{e.magnitude})",
+                "speech": self._earthquake_speech,
+                "title": lambda e: f"Earthquake M{e.magnitude}",
+            },
+            {
+                "kind": "wildfire",
+                "service": self.wildfire_service,
+                "key": lambda i: i.announcement_key,
+                "describe": lambda i: f"wildfire {i.incident_id} ({i.name})",
+                "speech": self._wildfire_speech,
+                "title": lambda i: f"Wildfire: {i.name}",
+            },
+            {
+                "kind": "tsunami",
+                "service": self.tsunami_service,
+                "key": lambda a: a.announcement_key,
+                "describe": lambda a: f"tsunami {a.alert_id} ({a.event})",
+                "speech": self._tsunami_speech,
+                "title": lambda a: f"Tsunami: {a.event}",
+            },
+            {
+                "kind": "space_weather",
+                "service": self.space_weather_service,
+                "key": lambda a: a.announcement_key,
+                "describe": lambda a: f"space weather {a.product_id} ({a.title})",
+                "speech": self._space_weather_speech,
+                "title": lambda a: f"Space Weather: {a.title}",
+            },
+            {
+                "kind": "volcano",
+                "service": self.volcano_service,
+                "key": lambda n: n.announcement_key,
+                "describe": lambda n: f"volcano {n.vnum} ({n.name})",
+                "speech": self._volcano_speech,
+                "title": lambda n: f"Volcano: {n.name}",
+            },
+        ]
+
+    def _state_snapshot(self) -> str:
+        """Return a deterministic serialized snapshot of state for change detection."""
+        return json.dumps(self.state, sort_keys=True, default=str)
+
+    async def _poll_all_geo_hazard_feeds(self) -> None:
+        """Poll due geo-hazard feeds concurrently, persist once if changed, then voice sequentially."""
+        if not hasattr(self, "state") or self.state is None:
+            return
+        due_specs = [
+            spec
+            for spec in self._geo_hazard_feed_specs()
+            if spec["service"] and spec["service"].should_poll()
+        ]
+        if not due_specs:
+            return
+
+        before = self._state_snapshot()
+        results = await asyncio.gather(
+            *(spec["service"].poll(self.state) for spec in due_specs),
+            return_exceptions=True,
+        )
+        if self._state_snapshot() != before:
+            self._persist_announced_state()
+
+        for spec, result in zip(due_specs, results, strict=True):
+            if isinstance(result, BaseException):
+                logger.error("Geo-hazard %s poll failed: %s", spec["kind"], result)
+                continue
+            await self._process_geo_hazard_items(
+                kind=spec["kind"],
+                service=spec["service"],
+                items=result,
+                key=spec["key"],
+                describe=spec["describe"],
+                speech=spec["speech"],
+                title=spec["title"],
+            )
+
     async def _handle_geo_hazard_feed(
         self,
         *,
@@ -175,8 +267,32 @@ class GeoHazardAnnouncerMixin:
         if not service.should_poll():
             return
 
+        before = self._state_snapshot()
         items = await service.poll(self.state)
-        self._persist_announced_state()
+        if self._state_snapshot() != before:
+            self._persist_announced_state()
+        await self._process_geo_hazard_items(
+            kind=kind,
+            service=service,
+            items=items,
+            key=key,
+            describe=describe,
+            speech=speech,
+            title=title,
+        )
+
+    async def _process_geo_hazard_items(
+        self,
+        *,
+        kind: str,
+        service: Any,
+        items: list[Any],
+        key: Callable[[Any], str],
+        describe: Callable[[Any], str],
+        speech: Callable[[Any], GeoHazardSpeech],
+        title: Callable[[Any], str],
+    ) -> None:
+        """Voice and record newly polled items for a single geo-hazard feed."""
         for item in items:
             item_key = key(item)
             # Read the setting per item: the operator may disable voice while the feed polls.
