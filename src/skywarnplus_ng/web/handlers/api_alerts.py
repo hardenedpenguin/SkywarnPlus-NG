@@ -101,10 +101,10 @@ class AlertsApiMixin:
             if locks is None:
                 locks = {}
                 self._alert_audio_locks = locks
-            key_lock = locks.get(cache_key)
+            key_lock = locks.get(alert_id)
             if key_lock is None:
                 key_lock = asyncio.Lock()
-                locks[cache_key] = key_lock
+                locks[alert_id] = key_lock
 
             def _build_preview_audio() -> tuple[str, bytes, bool] | None:
                 county_audio_files = None
@@ -193,7 +193,7 @@ class AlertsApiMixin:
 
             if len(locks) > 64:
                 for stale_key in [k for k, lk in list(locks.items()) if not lk.locked()]:
-                    if stale_key != cache_key:
+                    if stale_key != alert_id:
                         locks.pop(stale_key, None)
                     if len(locks) <= 64:
                         break

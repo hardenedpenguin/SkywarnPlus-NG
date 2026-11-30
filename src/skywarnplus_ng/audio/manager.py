@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -215,7 +216,10 @@ class AudioManager:
 
             # Generate unique filename
             timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-            filename = f"alert_{alert.id}_{timestamp}.{self.config.tts.output_format}"
+            unique_suffix = uuid.uuid4().hex[:8]
+            filename = (
+                f"alert_{alert.id}_{timestamp}_{unique_suffix}.{self.config.tts.output_format}"
+            )
             output_path = self.config.temp_dir / filename
 
             # Synthesize audio
