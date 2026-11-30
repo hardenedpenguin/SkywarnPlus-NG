@@ -1,3 +1,17 @@
+skywarnplus-ng (1.6.9-1) unstable; urgency=medium
+
+  * Audit: fix bugs, security gaps, and performance issues across core,
+    notifications, database, web, NWS, Asterisk, geo-hazards, and audio
+    (preserve active alerts on cleanup; re-announce changed alerts; respect
+    skip_webhooks; SameSite/Secure session cookies; JSON 401 under base_path;
+    atomic hashed-password writes; batched NWS zone fetches with ETag cache;
+    concurrent geo-hazard polling; online SQLite backup; safer SMS/webhook
+    sessions; alert audio preview cache and cleanup) (#25).
+  * UI: keep white text on filled primary/secondary buttons with text-sm /
+    text-xs in light mode (#24).
+
+ -- Jory A. Pratt <geekypenguin@gmail.com>  Mon, 30 Nov 2026 06:26:21 -0600
+
 skywarnplus-ng (1.6.8-1) unstable; urgency=medium
 
   * Playback: reject WAV files Asterisk cannot decode (non-8/16 kHz PCM)
