@@ -8,7 +8,7 @@ New installs and upgrades use the **hardenedpenguin APT repository** or a `.deb`
 
 - **asl3-asterisk** and **asl3-tts** (the package declares both as dependencies)
 - User **`asterisk`** present (from ASL3)
-- Piper voice models under **`/var/lib/piper-tts`** (installed by asl3-tts, supermon-ng, or the dashboard voice catalog)
+- Piper voice models under **`/var/lib/piper-tts`** (installed by asl3-tts, supermon-ng, or the dashboard voice catalog). asl3-tts **3.0+** ships **`en_US-norman-medium`** (preset `-v male`). SkywarnPlus-NG prefers Norman but still falls back to **`en_US-amy-low`** when Norman is absent, so older asl3-tts installs keep working (`Depends: asl3-tts` is intentionally unversioned).
 - Outbound Internet for NWS API
 
 ### Debian suite packages (Bookworm vs Trixie)

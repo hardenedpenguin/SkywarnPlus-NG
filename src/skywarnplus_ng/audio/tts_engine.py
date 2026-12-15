@@ -12,6 +12,13 @@ from pathlib import Path
 
 from ..core.config import TTSConfig
 from .audio_utils import AudioSegment
+from .tts_voices import (
+    ASL_TTS_DEFAULT_VOICE,
+    asl_tts_cli_voice_arg,
+    asl_tts_voice_is_available,
+    asl_tts_voice_model_path,
+    pick_asl_tts_voice,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +48,22 @@ def _resolve_asl_tts_binary(config: TTSConfig) -> Path:
     )
 
 
+def _asl_tts_supports_length_scale(binary: Path) -> bool:
+    """True when asl-tts help documents -l (asl3-tts 3.0+). Older CLIs reject unknown flags."""
+    try:
+        result = subprocess.run(
+            [str(binary), "-h"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    help_text = f"{result.stdout or ''}\n{result.stderr or ''}".lower()
+    return "-l " in help_text or "length_scale" in help_text
+
+
 class AslTTSEngine:
     """ASL3 asl-tts CLI wrapper (Piper voices under /var/lib/piper-tts)."""
 
@@ -48,8 +71,10 @@ class AslTTSEngine:
         self.config = config
         self.binary = _resolve_asl_tts_binary(config)
         self.voices_dir = Path(config.voices_dir or "/var/lib/piper-tts")
-        self.voice = (config.voice or "en_US-amy-low.onnx").strip()
+        # Soft-fallback Norman↔Amy so asl3-tts <3.0 nodes keep working.
+        self.voice = pick_asl_tts_voice(config.voice or ASL_TTS_DEFAULT_VOICE, self.voices_dir)
         self.node_number = int(config.node_number or 1)
+        self._supports_length_scale = _asl_tts_supports_length_scale(self.binary)
         self._validate_config()
 
     def _validate_config(self) -> None:
@@ -62,23 +87,38 @@ class AslTTSEngine:
 
         if not self.voice:
             raise TTSEngineError(
-                "audio.tts.voice is required for asl-tts (e.g. en_US-amy-low.onnx)"
+                "audio.tts.voice is required for asl-tts "
+                "(e.g. en_US-norman-medium.onnx, male, or female)"
             )
 
-        model_path = self.voices_dir / self.voice
-        if not model_path.is_file():
-            raise TTSEngineError(
-                f"Piper voice not found: {model_path}. "
-                "Install voices with asl3-tts or place .onnx + .onnx.json in "
-                f"{self.voices_dir}."
-            )
+        if self.voice == "custom":
+            return
+
+        # Require .onnx + .onnx.json (same rule as is_available / asl-tts-voice).
+        if asl_tts_voice_is_available(self.voice, self.voices_dir):
+            return
+
+        model_path = asl_tts_voice_model_path(self.voice, self.voices_dir)
+        hint = model_path or (self.voices_dir / self.voice)
+        sidecar = Path(f"{hint}.json")
+        extra = ""
+        if self.voice in ("female", "en_US-kristin-medium.onnx"):
+            extra = " Install with: apt install asl3-tts-voice-kristin."
+        if hint.is_file() and not sidecar.is_file():
+            detail = f"Piper voice config missing: {sidecar} (.onnx.json sidecar required)"
+        else:
+            detail = f"Piper voice not found: {hint}"
+        raise TTSEngineError(
+            f"{detail}.{extra} "
+            "Install voices with asl3-tts / asl-tts-voice or place .onnx + .onnx.json in "
+            f"{self.voices_dir}."
+        )
 
     def is_available(self) -> bool:
         try:
             if not self.binary.is_file():
                 return False
-            model_path = self.voices_dir / self.voice
-            return model_path.is_file()
+            return asl_tts_voice_is_available(self.voice, self.voices_dir)
         except Exception as exc:
             logger.error("asl-tts not available: %s", exc)
             return False
@@ -89,8 +129,9 @@ class AslTTSEngine:
 
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        cli_voice = asl_tts_cli_voice_arg(self.voice, self.voices_dir)
         logger.debug("Synthesizing with asl-tts: %r", text[:50])
-        logger.info("asl-tts voice: %s", self.voice)
+        logger.info("asl-tts voice: %s (cli -v %s)", self.voice, cli_voice)
 
         want_ulaw = self.config.output_format.lower() in ("ulaw", "mulaw", "ul")
         final_path = output_path
@@ -106,10 +147,26 @@ class AslTTSEngine:
                 "-t",
                 text,
                 "-v",
-                self.voice,
+                cli_voice,
                 "-f",
                 str(ul_base),
             ]
+            # asl3-tts 3.0+: -l length_scale (below 1.0 faster, above slower).
+            # Pre-3.0 CLIs reject unknown flags — omit -l unless help documents it.
+            speed = getattr(self.config, "speed", None)
+            if self._supports_length_scale and isinstance(speed, (int, float)):
+                speed_f = float(speed)
+                if speed_f > 0.0 and abs(speed_f - 1.0) > 1e-6:
+                    cmd.extend(["-l", str(speed_f)])
+            elif (
+                isinstance(speed, (int, float))
+                and abs(float(speed) - 1.0) > 1e-6
+                and not self._supports_length_scale
+            ):
+                logger.debug(
+                    "asl-tts does not support -l; ignoring audio.tts.speed=%s",
+                    speed,
+                )
             try:
                 result = subprocess.run(
                     cmd,

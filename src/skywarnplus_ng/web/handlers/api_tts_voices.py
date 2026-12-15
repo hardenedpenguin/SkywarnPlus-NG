@@ -8,7 +8,12 @@ from pathlib import Path
 from aiohttp import web
 from aiohttp.web import Request, Response
 
-from ...audio.tts_voices import TTSVoiceError, build_voices_payload, install_voice
+from ...audio.tts_voices import (
+    ASL_TTS_DEFAULT_VOICE,
+    TTSVoiceError,
+    build_voices_payload,
+    install_voice,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +30,9 @@ class TtsVoicesApiMixin:
         """List Piper voices (catalog + installed) for the configuration UI."""
         try:
             voices_dir = _tts_voices_dir(self.config)
-            default_voice = str(getattr(self.config.audio.tts, "voice", "en_US-amy-low.onnx"))
+            default_voice = str(
+                getattr(self.config.audio.tts, "voice", None) or ASL_TTS_DEFAULT_VOICE
+            )
             payload = build_voices_payload(voices_dir=voices_dir, default_voice=default_voice)
             return web.json_response(payload)
         except Exception as exc:

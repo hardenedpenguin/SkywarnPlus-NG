@@ -79,8 +79,12 @@ audio:
     language: "en"
     tld: "com"
     slow: false
-    # asl-tts settings (asl3-tts package; voices in /var/lib/piper-tts)
-    voice: "en_US-amy-low.onnx"
+    # asl-tts settings (voices in /var/lib/piper-tts)
+    # Prefer en_US-norman-medium (asl3-tts 3.0+ / -v male). If missing, the engine falls
+    # back to en_US-amy-low for older asl3-tts installs. Presets: male, female, custom.
+    voice: "en_US-norman-medium.onnx"
+    # Optional speaking speed for asl3-tts 3.0+ (-l length_scale). 1.0 = voice default.
+    # speed: 1.0
     voices_dir: "/var/lib/piper-tts"
     asl_tts_binary: "asl-tts"
     node_number: 1  # AllStar node passed to asl-tts -n; set to your node number

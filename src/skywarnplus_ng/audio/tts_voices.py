@@ -22,10 +22,134 @@ DEFAULT_REGIONS = [
     "Other",
 ]
 
+# asl3-tts 3.0+ ships en_US-norman-medium (male). Older packages shipped amy-low.
+ASL_TTS_DEFAULT_VOICE = "en_US-norman-medium.onnx"
+ASL_TTS_LEGACY_DEFAULT_VOICE = "en_US-amy-low.onnx"
+ASL_TTS_VOICE_PRESETS: dict[str, str | None] = {
+    "male": "en_US-norman-medium.onnx",
+    "female": "en_US-kristin-medium.onnx",
+    "custom": None,  # resolved by /etc/asl3-tts/asl3-tts.conf
+}
+
+# Soft fallbacks when a package default/preset voice is missing (keep older nodes working).
+_ASL_TTS_SOFT_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "male": (ASL_TTS_DEFAULT_VOICE, ASL_TTS_LEGACY_DEFAULT_VOICE),
+    ASL_TTS_DEFAULT_VOICE: (ASL_TTS_LEGACY_DEFAULT_VOICE,),
+    "en_US-norman-medium": (ASL_TTS_LEGACY_DEFAULT_VOICE,),
+    ASL_TTS_LEGACY_DEFAULT_VOICE: (ASL_TTS_DEFAULT_VOICE,),
+    "en_US-amy-low": (ASL_TTS_DEFAULT_VOICE,),
+}
+
 VOICE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 HF_PATH_RE = re.compile(r"^[a-zA-Z0-9._/-]+$")
 
 DEFAULT_INSTALL_SCRIPT = Path("/var/lib/skywarnplus-ng/scripts/install-tts-voice.sh")
+
+
+def normalize_asl_tts_voice_name(voice: str | None) -> str:
+    """Normalize a configured asl-tts -v value (preset or .onnx filename)."""
+    raw = (voice or "").strip()
+    if not raw:
+        return ASL_TTS_DEFAULT_VOICE
+    key = raw.lower()
+    if key in ASL_TTS_VOICE_PRESETS:
+        return key
+    return raw
+
+
+def resolve_asl_tts_model_filename(voice: str | None) -> str | None:
+    """
+    Map an asl-tts voice choice to an expected .onnx filename for disk checks.
+
+    Returns None for ``custom`` (resolved by asl3-tts.conf, not a single file).
+    """
+    name = normalize_asl_tts_voice_name(voice)
+    if name in ASL_TTS_VOICE_PRESETS:
+        return ASL_TTS_VOICE_PRESETS[name]
+    if name.endswith(".onnx"):
+        return name
+    return f"{name}.onnx"
+
+
+def asl_tts_voice_model_path(voice: str | None, voices_dir: Path) -> Path | None:
+    """Return the expected model path, or None when the choice is config-only (custom)."""
+    filename = resolve_asl_tts_model_filename(voice)
+    if filename is None:
+        return None
+    return Path(voices_dir) / filename
+
+
+def asl_tts_voice_is_available(voice: str | None, voices_dir: Path) -> bool:
+    """True when the voice can be used (preset custom, or matching .onnx + sidecar)."""
+    model_path = asl_tts_voice_model_path(voice, voices_dir)
+    if model_path is None:
+        return True
+    config_path = Path(str(model_path) + ".json")
+    return model_path.is_file() and config_path.is_file()
+
+
+def expand_asl_tts_voice_for_cli(voice: str | None) -> str:
+    """
+    Expand preset tokens to model filenames for ``asl-tts -v``.
+
+    Pre-3.0 CLIs treat ``-v`` as a literal filename and reject ``male``/``female``.
+    ``custom`` is left unchanged (asl3-tts 3.0+ / asl3-tts.conf only).
+    """
+    name = normalize_asl_tts_voice_name(voice)
+    if name == "custom":
+        return "custom"
+    filename = resolve_asl_tts_model_filename(name)
+    return filename or name
+
+
+def pick_asl_tts_voice(configured: str | None, voices_dir: Path) -> str:
+    """
+    Choose a usable voice, with soft fallbacks for the Norman↔Amy package transition.
+
+    Available male/female presets are expanded to their ``.onnx`` filenames so
+    synthesis always passes a filename-based ``-v`` (works on pre-3.0 and 3.0+).
+    Explicit missing voices stay unchanged so validation can fail loudly.
+    """
+    requested = normalize_asl_tts_voice_name(configured)
+    if asl_tts_voice_is_available(requested, voices_dir):
+        return expand_asl_tts_voice_for_cli(requested)
+
+    for alt in _ASL_TTS_SOFT_FALLBACKS.get(requested, ()):
+        if asl_tts_voice_is_available(alt, voices_dir):
+            logger.warning(
+                "Configured asl-tts voice %r is unavailable in %s; falling back to %r",
+                requested,
+                voices_dir,
+                alt,
+            )
+            return expand_asl_tts_voice_for_cli(alt)
+
+    return requested
+
+
+def asl_tts_cli_voice_arg(voice: str | None, voices_dir: Path) -> str:
+    """
+    Value to pass to ``asl-tts -v``.
+
+    Always expands male/female to the mapped ``.onnx`` name so pre-3.0 CLIs
+    (literal filenames) never receive preset tokens. ``custom`` is passed through.
+    ``voices_dir`` is retained for call-site compatibility.
+    """
+    _ = voices_dir
+    return expand_asl_tts_voice_for_cli(voice)
+
+
+def payload_default_voice(configured: str | None) -> str:
+    """UI/API default voice string; preserve ``custom`` and map other presets to .onnx."""
+    normalized = normalize_asl_tts_voice_name(configured)
+    if normalized == "custom":
+        return "custom"
+    if normalized in ASL_TTS_VOICE_PRESETS:
+        mapped = ASL_TTS_VOICE_PRESETS[normalized]
+        return mapped or ASL_TTS_DEFAULT_VOICE
+    if normalized.endswith(".onnx"):
+        return normalized
+    return f"{normalized}.onnx"
 
 
 class TTSVoiceError(Exception):
@@ -87,7 +211,7 @@ def load_voice_catalog_data() -> dict[str, Any]:
 
 
 def list_installed_voice_files(voices_dir: Path) -> dict[str, Path]:
-    """Map voice filename (e.g. en_US-amy-low.onnx) to resolved path."""
+    """Map voice filename (e.g. en_US-norman-medium.onnx) to resolved path."""
     installed: dict[str, Path] = {}
     if not voices_dir.is_dir():
         return installed
@@ -173,9 +297,7 @@ def build_voices_payload(
 
     voices.sort(key=lambda item: str(item.get("label", "")).lower())
 
-    default = default_voice if default_voice.endswith(".onnx") else f"{default_voice}.onnx"
-    if not default:
-        default = "en_US-amy-low.onnx"
+    default = payload_default_voice(default_voice) or ASL_TTS_DEFAULT_VOICE
 
     return {
         "default": default,
@@ -194,7 +316,7 @@ def install_voice(
     Download and install a catalog voice via the privileged install script.
 
     Returns:
-        Installed voice filename (e.g. en_US-amy-low.onnx).
+        Installed voice filename (e.g. en_US-norman-medium.onnx).
     """
     normalized = voice_id.removesuffix(".onnx").strip()
     if not VOICE_ID_RE.match(normalized):

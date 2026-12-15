@@ -3,6 +3,7 @@ Configuration management for SkywarnPlus-NG.
 """
 
 import logging
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -199,8 +200,11 @@ class TTSConfig(BaseModel):
     slow: bool = Field(False, description="Slow down speech (for gTTS)")
     # asl-tts settings (asl3-tts package; voices in /var/lib/piper-tts)
     voice: str | None = Field(
-        "en_US-amy-low.onnx",
-        description="Piper voice filename for asl-tts -v (e.g. en_US-amy-low.onnx)",
+        "en_US-norman-medium.onnx",
+        description=(
+            "asl-tts -v voice: Piper .onnx filename, or preset male/female/custom "
+            "(asl3-tts 3.0+; default package voice is en_US-norman-medium.onnx)"
+        ),
     )
     voices_dir: str = Field(
         "/var/lib/piper-tts",
@@ -217,7 +221,11 @@ class TTSConfig(BaseModel):
     )
     speed: float = Field(
         1.0,
-        description="Deprecated (embedded Piper only); ignored for asl-tts",
+        description=(
+            "Speaking speed passed to asl-tts -l (length_scale): below 1.0 is faster, "
+            "above is slower. 1.0 leaves the voice default. Valid range is > 0 and <= 3.0; "
+            "invalid retained values (e.g. 0 from older configs) coerce to 1.0."
+        ),
     )
     output_format: str = Field("ulaw", description="Output audio format")
     sample_rate: int = Field(8000, description="Sample rate in Hz")
@@ -242,11 +250,32 @@ class TTSConfig(BaseModel):
             return None
         return value
 
+    @field_validator("speed", mode="before")
+    @classmethod
+    def normalize_speed(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and value.strip() == ""):
+            return 1.0
+        return value
+
+    @field_validator("speed")
+    @classmethod
+    def validate_speed(cls, value: float) -> float:
+        speed = float(value)
+        # Coerce out-of-range values (previously ignored for asl-tts) so upgrades with
+        # retained configs like speed: 0 still load without operator edits.
+        if not math.isfinite(speed) or speed <= 0.0 or speed > 3.0:
+            logger.warning(
+                "audio.tts.speed=%r is invalid for asl-tts; using 1.0 (voice default)",
+                value,
+            )
+            return 1.0
+        return speed
+
     def model_post_init(self, __context: Any) -> None:
         if not self.voice and self.model_path:
             object.__setattr__(self, "voice", Path(str(self.model_path)).name)
         if not self.voice:
-            object.__setattr__(self, "voice", "en_US-amy-low.onnx")
+            object.__setattr__(self, "voice", "en_US-norman-medium.onnx")
 
 
 class AudioConfig(BaseModel):

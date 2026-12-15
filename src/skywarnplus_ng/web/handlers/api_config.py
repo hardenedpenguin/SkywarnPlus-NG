@@ -97,12 +97,22 @@ def _collect_runtime_warnings(config: Any) -> list[str]:
         if not Path(binary).is_file() and not shutil.which(binary):
             warnings.append(f"asl-tts binary not found ({binary}). Install the asl3-tts package.")
         voices_dir = _tts_voices_dir(config)
-        voice = str(getattr(tts, "voice", "") or "en_US-amy-low.onnx")
-        if not (voices_dir / voice).is_file():
+        from ...audio.tts_voices import (
+            ASL_TTS_DEFAULT_VOICE,
+            asl_tts_voice_is_available,
+            asl_tts_voice_model_path,
+        )
+
+        voice = str(getattr(tts, "voice", "") or ASL_TTS_DEFAULT_VOICE)
+        if not asl_tts_voice_is_available(voice, voices_dir):
+            model = asl_tts_voice_model_path(voice, voices_dir) or (voices_dir / voice)
+            extra = ""
+            if str(voice).strip().lower() == "female":
+                extra = " Or: apt install asl3-tts-voice-kristin."
             warnings.append(
-                f"Piper voice not found: {voices_dir / voice}. "
-                "Install voices via asl3-tts or add .onnx + .onnx.json under "
-                f"{voices_dir}."
+                f"Piper voice not found: {model}. "
+                "Install voices via asl3-tts / asl-tts-voice or add .onnx + .onnx.json under "
+                f"{voices_dir}.{extra}"
             )
 
     return warnings
@@ -215,7 +225,9 @@ class ConfigApiMixin:
 
         voices_dir = _tts_voices_dir(self.config)
         tts = self.config.audio.tts
-        default_voice = str(getattr(tts, "voice", "en_US-amy-low.onnx"))
+        from ...audio.tts_voices import ASL_TTS_DEFAULT_VOICE
+
+        default_voice = str(getattr(tts, "voice", None) or ASL_TTS_DEFAULT_VOICE)
         voices_payload = build_voices_payload(
             voices_dir=voices_dir,
             default_voice=default_voice,

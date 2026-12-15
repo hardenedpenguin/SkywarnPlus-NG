@@ -2531,13 +2531,13 @@
 
     var ttsVoicesCatalog = [];
     var ttsVoiceRegions = ['Americas', 'Europe', 'Asia-Pacific', 'Middle East & Africa', 'Other'];
-    var ttsVoiceDefault = 'en_US-amy-low.onnx';
+    var ttsVoiceDefault = 'en_US-norman-medium.onnx';
     var ttsVoiceInstalling = false;
 
     function getDefaultAslVoice(config) {
         if (config?.tts_default_voice) return config.tts_default_voice;
         if (config?.tts_voices?.default) return config.tts_voices.default;
-        return 'en_US-amy-low.onnx';
+        return 'en_US-norman-medium.onnx';
     }
 
     function selectedTtsVoiceEntry() {
@@ -2576,11 +2576,33 @@
         });
     }
 
+    function normalizeTtsVoicePreference(want) {
+        if (!want) return '';
+        const key = String(want).trim();
+        const lower = key.toLowerCase();
+        if (lower === 'custom') return 'custom';
+        if (lower === 'male') return 'en_US-norman-medium.onnx';
+        if (lower === 'female') return 'en_US-kristin-medium.onnx';
+        if (lower.endsWith('.onnx')) return key;
+        return key + '.onnx';
+    }
+
+    function ensureTtsVoiceOption(sel, value, label) {
+        if (!sel || !value) return;
+        if ([...sel.options].some(function (o) { return o.value === value; })) return;
+        const o = document.createElement('option');
+        o.value = value;
+        o.textContent = label || value;
+        o.title = value;
+        sel.insertBefore(o, sel.firstChild);
+    }
+
     function renderTtsVoiceSelect(preferred) {
         const sel = document.getElementById('tts_voice');
         if (!sel || sel.tagName !== 'SELECT') return;
         const options = filteredTtsVoiceOptions();
-        const want = preferred || sel.value || ttsVoiceDefault;
+        const rawWant = preferred || sel.value || ttsVoiceDefault;
+        const want = normalizeTtsVoicePreference(rawWant) || ttsVoiceDefault;
         while (sel.firstChild) sel.removeChild(sel.firstChild);
 
         options.forEach(function (voice) {
@@ -2591,8 +2613,15 @@
             sel.appendChild(o);
         });
 
+        // Preserve asl3-tts "custom" (asl3-tts.conf) across open/save; not a catalog .onnx.
+        if (want === 'custom' || String(rawWant).toLowerCase() === 'custom') {
+            ensureTtsVoiceOption(sel, 'custom', 'Custom (asl3-tts.conf)');
+        }
+
         if (want && [...sel.options].some(function (o) { return o.value === want; })) {
             sel.value = want;
+        } else if (String(rawWant).toLowerCase() === 'custom') {
+            sel.value = 'custom';
         } else {
             const installed = options.find(function (v) { return v.installed; });
             if (installed) sel.value = installed.file;
@@ -2715,6 +2744,7 @@
         const legacyPath = (config.audio && config.audio.tts && config.audio.tts.model_path) || '';
         let wantCurrent = current;
         if (!wantCurrent && legacyPath) wantCurrent = legacyPath.split('/').pop() || legacyPath;
+        // Prefer the stored config voice over payload default so "custom" is not replaced by Norman.
         renderTtsVoiceSelect(wantCurrent || ttsVoiceDefault);
         loadTtsVoices(false);
     }

@@ -1,6 +1,7 @@
 {
   "catalog_version": "piper-voices",
   "source": "https://huggingface.co/rhasspy/piper-voices/raw/main/voices.json",
+  "asl3_tts_notes": "asl3-tts 3.0+ ships en_US-norman-medium (curated=true, preset male). en_US-amy-low remains listed for older installs but curated=false.",
   "regions": [
     "Americas",
     "Europe",
@@ -331,7 +332,7 @@
       "language": "English",
       "locale": "en_US",
       "quality": "low",
-      "curated": true
+      "curated": false
     },
     "en_US-amy-medium": {
       "label": "Amy — English (United States), medium",
@@ -511,7 +512,7 @@
       "language": "English",
       "locale": "en_US",
       "quality": "medium",
-      "curated": false
+      "curated": true
     },
     "en_US-reza_ibrahim-medium": {
       "label": "Reza Ibrahim — English (United States), medium",

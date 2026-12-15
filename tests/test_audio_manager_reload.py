@@ -10,7 +10,7 @@ from skywarnplus_ng.core.config import AudioConfig, TTSConfig
 def _audio_config(tmp_path: Path, voice: str) -> AudioConfig:
     voices_dir = tmp_path / "piper-tts"
     voices_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("en_US-amy-low.onnx", "en_US-ryan-medium.onnx"):
+    for name in ("en_US-norman-medium.onnx", "en_US-ryan-medium.onnx"):
         (voices_dir / name).write_text("fake")
         (voices_dir / f"{name}.json").write_text("{}")
     binary = tmp_path / "asl-tts"
@@ -31,9 +31,9 @@ def _audio_config(tmp_path: Path, voice: str) -> AudioConfig:
 
 
 def test_reload_tts_engine_switches_voice(tmp_path: Path) -> None:
-    manager = AudioManager(_audio_config(tmp_path, "en_US-amy-low.onnx"))
+    manager = AudioManager(_audio_config(tmp_path, "en_US-norman-medium.onnx"))
     assert isinstance(manager.tts_engine, AslTTSEngine)
-    assert manager.tts_engine.voice == "en_US-amy-low.onnx"
+    assert manager.tts_engine.voice == "en_US-norman-medium.onnx"
 
     manager.config = _audio_config(tmp_path, "en_US-ryan-medium.onnx")
     assert manager.reload_tts_engine() is True
@@ -42,7 +42,7 @@ def test_reload_tts_engine_switches_voice(tmp_path: Path) -> None:
 
 
 def test_reload_tts_engine_keeps_previous_on_invalid_voice(tmp_path: Path) -> None:
-    manager = AudioManager(_audio_config(tmp_path, "en_US-amy-low.onnx"))
+    manager = AudioManager(_audio_config(tmp_path, "en_US-norman-medium.onnx"))
     original = manager.tts_engine
 
     bad = _audio_config(tmp_path, "missing-voice.onnx")
