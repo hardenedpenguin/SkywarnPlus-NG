@@ -1,3 +1,20 @@
+skywarnplus-ng (1.6.10-1) unstable; urgency=medium
+
+  * TTS: align with asl3-tts 3.0 (en_US-norman-medium replaces en_US-amy-low as
+    the packaged default). New installs default to Norman; existing configs keep
+    their voice. Missing Norman/Amy falls back to the other so older asl3-tts
+    nodes keep working.
+  * TTS: accept asl-tts presets male, female, and custom (custom is preserved
+    through dashboard save); male/female are expanded to .onnx filenames for
+    the asl-tts -v argument so pre-3.0 CLIs still work. Voices must have both
+    .onnx and .onnx.json.
+  * TTS: pass audio.tts.speed to asl-tts -l only when the CLI supports it;
+    out-of-range speed values (e.g. 0) from older configs coerce to 1.0.
+  * Dashboard/docs/scripts: Norman as curated default voice in the catalog,
+    test_asl_tts.py presets and Amy fallback.
+
+ -- Jory A. Pratt <geekypenguin@gmail.com>  Thu, 17 Dec 2026 11:45:00 -0600
+
 skywarnplus-ng (1.6.9-1) unstable; urgency=medium
 
   * Audit: fix bugs, security gaps, and performance issues across core,
