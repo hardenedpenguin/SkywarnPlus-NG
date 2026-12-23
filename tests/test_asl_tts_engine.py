@@ -242,3 +242,25 @@ def test_asl_tts_missing_binary(tmp_path: Path) -> None:
     config.asl_tts_binary = str(tmp_path / "missing")
     with pytest.raises(TTSEngineError, match="asl-tts binary not found"):
         AslTTSEngine(config)
+
+
+def test_ulaw_duration_and_validation_without_ffprobe(tmp_path: Path, caplog) -> None:
+    binary = tmp_path / "asl-tts"
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o755)
+    config = _make_config(tmp_path)
+    config.asl_tts_binary = str(binary)
+    engine = AslTTSEngine(config)
+
+    ulaw = tmp_path / "sample.ulaw"
+    ulaw.write_bytes(b"\xff" * 16000)  # 2 seconds of 8 kHz mu-law
+
+    with patch("skywarnplus_ng.audio.tts_engine.subprocess.run") as mock_run:
+        assert engine.get_audio_duration(ulaw) == pytest.approx(2.0)
+        assert engine.validate_audio_file(ulaw) is True
+        mock_run.assert_not_called()
+
+    empty = tmp_path / "empty.ulaw"
+    empty.write_bytes(b"")
+    assert engine.validate_audio_file(empty) is False
+    assert "ffprobe" not in caplog.text

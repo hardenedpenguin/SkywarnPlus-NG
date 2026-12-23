@@ -377,7 +377,10 @@ class NWSClient:
                 raise NWSClientError(f"HTTP error: {e.response.status_code}") from e
         except httpx.RequestError as e:
             if retry_count < self.max_retries:
-                logger.warning(f"Request error, retrying... ({retry_count + 1}/{self.max_retries})")
+                logger.warning(
+                    f"Request error ({type(e).__name__}: {e}), retrying... "
+                    f"({retry_count + 1}/{self.max_retries})"
+                )
                 await asyncio.sleep(2**retry_count)
                 return await self._fetch_with_retry(url, retry_count + 1)
             else:

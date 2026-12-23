@@ -249,34 +249,8 @@ class AslTTSEngine:
     def get_audio_duration(self, audio_path: Path) -> float:
         try:
             if audio_path.suffix.lower() in (".ulaw", ".ul"):
-                try:
-                    result = subprocess.run(
-                        [
-                            "ffprobe",
-                            "-v",
-                            "error",
-                            "-f",
-                            "mulaw",
-                            "-ar",
-                            "8000",
-                            "-ac",
-                            "1",
-                            "-show_entries",
-                            "stream=duration",
-                            "-of",
-                            "default=noprint_wrappers=1:nokey=1",
-                            str(audio_path),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                        check=True,
-                    )
-                    output = result.stdout.strip()
-                    if output:
-                        return float(output)
-                except (subprocess.CalledProcessError, FileNotFoundError, ValueError) as exc:
-                    logger.warning("ffprobe duration failed for ulaw: %s", exc)
+                # Raw 8 kHz mono mu-law: 1 byte per sample, so size gives the exact duration.
+                # (ffprobe's mulaw demuxer rejects -ac on ffmpeg 7.x and adds nothing here.)
                 return audio_path.stat().st_size / 8000.0
 
             audio = AudioSegment.from_file(str(audio_path))
@@ -291,16 +265,8 @@ class AslTTSEngine:
             return False
         try:
             if audio_path.suffix.lower() in (".ulaw", ".ul"):
-                try:
-                    subprocess.run(
-                        ["ffprobe", "-v", "error", str(audio_path)],
-                        capture_output=True,
-                        timeout=10,
-                        check=True,
-                    )
-                    return True
-                except (subprocess.CalledProcessError, FileNotFoundError):
-                    return audio_path.stat().st_size > 0
+                # Raw mu-law has no container header for ffprobe to validate.
+                return audio_path.stat().st_size > 0
             AudioSegment.from_file(str(audio_path))
             return True
         except Exception as exc:
@@ -430,34 +396,9 @@ class GTTSEngine:
     def get_audio_duration(self, audio_path: Path) -> float:
         try:
             if audio_path.suffix.lower() in (".ulaw", ".ul"):
-                try:
-                    result = subprocess.run(
-                        [
-                            "ffprobe",
-                            "-v",
-                            "error",
-                            "-f",
-                            "mulaw",
-                            "-ar",
-                            "8000",
-                            "-ac",
-                            "1",
-                            "-show_entries",
-                            "stream=duration",
-                            "-of",
-                            "default=noprint_wrappers=1:nokey=1",
-                            str(audio_path),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                        check=True,
-                    )
-                    output = result.stdout.strip()
-                    if output:
-                        return float(output)
-                except (subprocess.CalledProcessError, FileNotFoundError, ValueError):
-                    return audio_path.stat().st_size / 8000.0
+                # Raw 8 kHz mono mu-law: 1 byte per sample, so size gives the exact duration.
+                # (ffprobe's mulaw demuxer rejects -ac on ffmpeg 7.x and adds nothing here.)
+                return audio_path.stat().st_size / 8000.0
 
             audio = AudioSegment.from_file(str(audio_path))
             return len(audio) / 1000.0
@@ -471,16 +412,8 @@ class GTTSEngine:
             return False
         try:
             if audio_path.suffix.lower() in (".ulaw", ".ul"):
-                try:
-                    subprocess.run(
-                        ["ffprobe", "-v", "error", str(audio_path)],
-                        capture_output=True,
-                        timeout=10,
-                        check=True,
-                    )
-                    return True
-                except (subprocess.CalledProcessError, FileNotFoundError):
-                    return audio_path.stat().st_size > 0
+                # Raw mu-law has no container header for ffprobe to validate.
+                return audio_path.stat().st_size > 0
             AudioSegment.from_file(str(audio_path))
             return True
         except Exception as exc:
