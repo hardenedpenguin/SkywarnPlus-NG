@@ -1,3 +1,13 @@
+skywarnplus-ng (1.6.11-1) unstable; urgency=medium
+
+  * Fix Configuration page resetting the Piper voice to a Mexican Spanish voice
+    when the saved voice is not in the curated list (e.g. en_US-amy-medium);
+    the next save wrote the wrong voice back to config.yaml (issue #28).
+  * Keep configured voices that are missing from the catalog instead of
+    substituting another voice.
+
+ -- Jory A. Pratt <geekypenguin@gmail.com>  Wed, 23 Dec 2026 08:30:00 -0600
+
 skywarnplus-ng (1.6.10-1) unstable; urgency=medium
 
   * TTS: align with asl3-tts 3.0 (en_US-norman-medium replaces en_US-amy-low as

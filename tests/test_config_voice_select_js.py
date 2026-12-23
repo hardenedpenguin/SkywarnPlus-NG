@@ -24,7 +24,10 @@ function makeSelect(value) {
   const sel = {
     tagName: 'SELECT', options: [], firstChild: null, _value: value || '',
     get value() { return this._value; },
-    set value(v) { this._value = v; },
+    set value(v) {
+      // Like a real <select>: only an existing option can be selected.
+      this._value = this.options.some((o) => o.value === v) ? v : '';
+    },
     set selectedIndex(i) { this._value = this.options[i] ? this.options[i].value : ''; },
     appendChild(o) { this.options.push(o); this.firstChild = this.options[0]; },
     removeChild() { this.options.shift(); this.firstChild = this.options[0] || null; },
@@ -45,7 +48,10 @@ global.ttsVoiceDefault = 'en_US-norman-medium.onnx';
 global.updateTtsVoiceHint = function () {};
 %(functions)s
 renderTtsVoiceSelect(%(want)s);
-console.log(JSON.stringify({ value: els.tts_voice.value }));
+console.log(JSON.stringify({
+  value: els.tts_voice.value,
+  options: els.tts_voice.options.map((o) => o.value),
+}));
 """
 
 
@@ -74,7 +80,9 @@ def _run(want: str, catalog: list[dict]) -> str:
     out = subprocess.run(
         ["node", "-e", script], capture_output=True, text=True, check=True, timeout=30
     )
-    return json.loads(out.stdout.strip().splitlines()[-1])["value"]
+    result = json.loads(out.stdout.strip().splitlines()[-1])
+    assert result["value"] in result["options"], "selected voice must exist in options"
+    return result["value"]
 
 
 def _voice(file: str, label: str, *, installed: bool, curated: bool, region: str = "Americas") -> dict:
