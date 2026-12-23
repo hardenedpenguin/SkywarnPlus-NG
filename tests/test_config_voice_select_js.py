@@ -11,8 +11,7 @@ from pathlib import Path
 import pytest
 
 TEMPLATE = (
-    Path(__file__).resolve().parents[1]
-    / "src/skywarnplus_ng/web/templates/configuration.html"
+    Path(__file__).resolve().parents[1] / "src/skywarnplus_ng/web/templates/configuration.html"
 )
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -85,7 +84,9 @@ def _run(want: str, catalog: list[dict]) -> str:
     return result["value"]
 
 
-def _voice(file: str, label: str, *, installed: bool, curated: bool, region: str = "Americas") -> dict:
+def _voice(
+    file: str, label: str, *, installed: bool, curated: bool, region: str = "Americas"
+) -> dict:
     return {
         "id": file.removesuffix(".onnx"),
         "file": file,
@@ -98,9 +99,21 @@ def _voice(file: str, label: str, *, installed: bool, curated: bool, region: str
 
 
 CATALOG = [
-    _voice("es_MX-ald-medium.onnx", "Ald — Spanish (Mexico), medium", installed=False, curated=True),
-    _voice("en_US-norman-medium.onnx", "Norman — English (United States), medium", installed=False, curated=True),
-    _voice("en_US-amy-medium.onnx", "Amy — English (United States), medium", installed=True, curated=False),
+    _voice(
+        "es_MX-ald-medium.onnx", "Ald — Spanish (Mexico), medium", installed=False, curated=True
+    ),
+    _voice(
+        "en_US-norman-medium.onnx",
+        "Norman — English (United States), medium",
+        installed=False,
+        curated=True,
+    ),
+    _voice(
+        "en_US-amy-medium.onnx",
+        "Amy — English (United States), medium",
+        installed=True,
+        curated=False,
+    ),
 ]
 
 
