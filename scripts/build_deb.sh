@@ -37,15 +37,10 @@ chmod +x scripts/debian/*.sh debian/rules
 
 python3 scripts/debian/sync-changelog-version.py
 
-UPSTREAM="$(python3 -c "
-import re
-from pathlib import Path
-for line in Path('pyproject.toml').read_text().splitlines():
-    if line.strip().startswith('version ='):
-        print(re.sub(r'.*=\s*[\"\\']([^\"\\']+)[\"\\'].*', r'\\1', line.strip()))
-        break
-")"
-DEB_PKG_VERSION="${UPSTREAM}-1.${SKYWARN_DEB_TAG}"
+# Upstream-revision (e.g. 1.6.11-1, or 1.6.11-2 for a packaging-only release) comes from the
+# top debian/changelog entry, which sync-changelog-version.py keeps aligned with pyproject.toml.
+CHANGELOG_VERSION="$(head -1 debian/changelog | sed -E 's/^[^ ]+ \(([^)]+)\).*/\1/')"
+DEB_PKG_VERSION="${CHANGELOG_VERSION}.${SKYWARN_DEB_TAG}"
 
 CHANGELOG_BAK="$(mktemp)"
 cp debian/changelog "${CHANGELOG_BAK}"

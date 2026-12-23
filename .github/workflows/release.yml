@@ -4,6 +4,8 @@
 #   1. Bump version in pyproject.toml and src/skywarnplus_ng/__init__.py to match the tag.
 #   2. Update debian/changelog (or run scripts/debian/sync-changelog-version.py).
 #   3. Commit, then: git tag -a vX.Y.Z -m "Release vX.Y.Z" && git push && git push origin vX.Y.Z
+# Packaging-only re-release (no version bump): add a debian/changelog entry X.Y.Z-N (N >= 2)
+# and tag vX.Y.Z-N; the .deb files are then named skywarnplus-ng_X.Y.Z-N.debNN_<arch>.deb.
 # This workflow: verifies pyproject.toml version matches tag, builds amd64/arm64 .deb packages
 # for Bookworm (.deb12) and Trixie (.deb13), creates the GitHub Release with
 # generate_release_notes, and uploads the .deb assets.
@@ -139,8 +141,21 @@ jobs:
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
           VERSION=$(grep -E '^version\s*=' pyproject.toml | sed -E 's/.*=\s*["]?([^"]+)["]?/\1/' | tr -d ' ')
-          if [ "v${VERSION}" != "${TAG}" ]; then
+          # Tag is vX.Y.Z (Debian revision 1) or vX.Y.Z-N for a packaging-only release.
+          TAG_VERSION="${TAG#v}"
+          TAG_UPSTREAM="${TAG_VERSION%%-*}"
+          if [ "${TAG_VERSION}" = "${TAG_UPSTREAM}" ]; then
+            DEB_REVISION=1
+          else
+            DEB_REVISION="${TAG_VERSION#*-}"
+          fi
+          if [ "v${TAG_UPSTREAM}" != "v${VERSION}" ] || ! [[ "${DEB_REVISION}" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::Tag ${TAG} does not match version in pyproject.toml (${VERSION}). Bump version and commit before tagging."
+            exit 1
+          fi
+          CHANGELOG_VERSION=$(head -1 debian/changelog | sed -E 's/^[^ ]+ \(([^)]+)\).*/\1/')
+          if [ "${CHANGELOG_VERSION}" != "${VERSION}-${DEB_REVISION}" ]; then
+            echo "::error::debian/changelog top entry (${CHANGELOG_VERSION}) does not match tag ${TAG} (expected ${VERSION}-${DEB_REVISION})."
             exit 1
           fi
           echo "VERSION=${VERSION}" >> $GITHUB_ENV

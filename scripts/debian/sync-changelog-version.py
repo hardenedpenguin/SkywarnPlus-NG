@@ -43,6 +43,11 @@ def main() -> None:
     if current == debian_version:
         print(f"debian/changelog already at {debian_version}")
         return
+    # Packaging-only releases bump the Debian revision (e.g. 1.6.11-2) without a new
+    # upstream version; keep any numeric revision for the current upstream version.
+    if re.fullmatch(rf"{re.escape(upstream)}-[1-9][0-9]*", current):
+        print(f"debian/changelog already at {current} (Debian revision for {upstream})")
+        return
 
     lines[0] = f"{pkg_name} ({debian_version}) unstable; urgency=medium"
     CHANGELOG.write_text("\n".join(lines) + "\n")
