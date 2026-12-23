@@ -2546,13 +2546,15 @@
         return ttsVoicesCatalog.find(function (v) { return v.file === sel.value; }) || null;
     }
 
-    function filteredTtsVoiceOptions() {
+    function filteredTtsVoiceOptions(wanted) {
         const regionEl = document.getElementById('tts_voice_region');
         const region = regionEl ? regionEl.value : 'Americas';
         const showAll = document.getElementById('tts_show_all_voices');
         const showAllVoices = showAll ? showAll.checked : false;
         const sel = document.getElementById('tts_voice');
-        const current = sel ? sel.value : '';
+        // Always keep the wanted (configured/selected) voice listed, even when it is not curated.
+        // On first render the <select> is empty, so sel.value alone would drop the saved voice.
+        const current = wanted || (sel ? sel.value : '');
 
         let list = ttsVoicesCatalog.filter(function (voice) {
             if (!voice.catalog) return true;
@@ -2600,9 +2602,9 @@
     function renderTtsVoiceSelect(preferred) {
         const sel = document.getElementById('tts_voice');
         if (!sel || sel.tagName !== 'SELECT') return;
-        const options = filteredTtsVoiceOptions();
         const rawWant = preferred || sel.value || ttsVoiceDefault;
         const want = normalizeTtsVoicePreference(rawWant) || ttsVoiceDefault;
+        const options = filteredTtsVoiceOptions(want);
         while (sel.firstChild) sel.removeChild(sel.firstChild);
 
         options.forEach(function (voice) {
@@ -2616,6 +2618,11 @@
         // Preserve asl3-tts "custom" (asl3-tts.conf) across open/save; not a catalog .onnx.
         if (want === 'custom' || String(rawWant).toLowerCase() === 'custom') {
             ensureTtsVoiceOption(sel, 'custom', 'Custom (asl3-tts.conf)');
+        } else if (want && want.endsWith('.onnx') &&
+                   !ttsVoicesCatalog.some(function (v) { return v.file === want; })) {
+            // Configured voice is not in the catalog/installed list: keep it rather than
+            // silently substituting another voice on the next save.
+            ensureTtsVoiceOption(sel, want, want + ' (not in catalog)');
         }
 
         if (want && [...sel.options].some(function (o) { return o.value === want; })) {
@@ -2681,7 +2688,10 @@
                     o.textContent = region;
                     regionEl.appendChild(o);
                 });
-                const defaultEntry = ttsVoicesCatalog.find(function (v) { return v.file === ttsVoiceDefault; });
+                const selVoice = document.getElementById('tts_voice');
+                const selFile = selVoice ? selVoice.value : '';
+                const defaultEntry = ttsVoicesCatalog.find(function (v) { return v.file === selFile; })
+                    || ttsVoicesCatalog.find(function (v) { return v.file === ttsVoiceDefault; });
                 if (defaultEntry && defaultEntry.region && ttsVoiceRegions.indexOf(defaultEntry.region) >= 0) {
                     regionEl.value = defaultEntry.region;
                 } else if (prevRegion && ttsVoiceRegions.indexOf(prevRegion) >= 0) {
@@ -2737,13 +2747,19 @@
                 o.textContent = region;
                 regionEl.appendChild(o);
             });
-            const defaultEntry = ttsVoicesCatalog.find(function (v) { return v.file === ttsVoiceDefault; });
-            if (defaultEntry && defaultEntry.region) regionEl.value = defaultEntry.region;
         }
         const current = (config.audio && config.audio.tts && config.audio.tts.voice) || '';
         const legacyPath = (config.audio && config.audio.tts && config.audio.tts.model_path) || '';
         let wantCurrent = current;
         if (!wantCurrent && legacyPath) wantCurrent = legacyPath.split('/').pop() || legacyPath;
+        if (regionEl) {
+            const wantFile = normalizeTtsVoicePreference(wantCurrent || ttsVoiceDefault);
+            const regionEntry = ttsVoicesCatalog.find(function (v) { return v.file === wantFile; })
+                || ttsVoicesCatalog.find(function (v) { return v.file === ttsVoiceDefault; });
+            if (regionEntry && regionEntry.region && ttsVoiceRegions.indexOf(regionEntry.region) >= 0) {
+                regionEl.value = regionEntry.region;
+            }
+        }
         // Prefer the stored config voice over payload default so "custom" is not replaced by Norman.
         renderTtsVoiceSelect(wantCurrent || ttsVoiceDefault);
         loadTtsVoices(false);
