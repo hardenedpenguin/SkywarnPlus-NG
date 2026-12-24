@@ -1,3 +1,20 @@
+skywarnplus-ng (1.6.12-1) unstable; urgency=medium
+
+  * TTS: align with asl3-tts 3.0-5. Kristin (en_US-kristin-medium) is the new
+    default and the "female" preset; John (en_US-john-medium) is the "male"
+    preset. Norman is retired by asl3-tts and no longer a default or fallback,
+    which fixes "no voices installed" / audio manager failures on nodes where
+    Norman was auto-removed.
+  * TTS: recognise voices that asl3-tts installs as symlinks from
+    /var/lib/piper-tts into /usr/lib/piper-tts/voices.
+  * Remove the GitHub "Software updates (advisory)" check: the background
+    release poll, /api/update-status, the dashboard banner, and the
+    monitoring.update_check configuration. Updates are delivered via the
+    Debian package only. Existing configs containing monitoring.update_check
+    keep working (the key is ignored).
+
+ -- Jory A. Pratt <geekypenguin@gmail.com>  Thu, 24 Dec 2026 09:20:00 -0600
+
 skywarnplus-ng (1.6.11-2) unstable; urgency=medium
 
   * Packaging-only revision (same upstream 1.6.11): stop the harmless
