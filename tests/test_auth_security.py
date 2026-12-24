@@ -43,7 +43,6 @@ def test_path_requires_auth_public_dashboard_read_only() -> None:
     assert not path_requires_auth("/api/health", "GET", auth_enabled=True)
     assert not path_requires_auth("/api/metrics", "GET", auth_enabled=True)
     assert not path_requires_auth("/api/activity", "GET", auth_enabled=True)
-    assert not path_requires_auth("/api/update-status", "GET", auth_enabled=True)
     assert not path_requires_auth("/api/alerts/abc123/audio", "GET", auth_enabled=True)
     assert not path_requires_auth("/ws", "GET", auth_enabled=True)
 

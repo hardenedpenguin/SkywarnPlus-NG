@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-import aiohttp
 import bcrypt as bcrypt_lib
 from aiohttp import web
 from aiohttp.web import Request, Response
@@ -46,10 +45,10 @@ from .handlers.api_alerts import AlertsApiMixin
 from .handlers.api_config import ConfigApiMixin
 from .handlers.api_database import DatabaseApiMixin
 from .handlers.api_health_logs import HealthLogsApiMixin
+from .handlers.api_metrics import MetricsApiMixin
 from .handlers.api_notifications import NotificationsApiMixin
 from .handlers.api_status import StatusApiMixin
 from .handlers.api_tts_voices import TtsVoicesApiMixin
-from .handlers.api_updates_metrics import UpdatesMetricsApiMixin
 from .handlers.auth_handlers import AuthHandlersMixin
 from .handlers.page_handlers import PageHandlersMixin
 from .handlers.websocket_handlers import WebsocketHandlersMixin
@@ -116,7 +115,7 @@ class WebDashboard(
     ConfigApiMixin,
     TtsVoicesApiMixin,
     DatabaseApiMixin,
-    UpdatesMetricsApiMixin,
+    MetricsApiMixin,
     HealthLogsApiMixin,
     AlertsApiMixin,
     StatusApiMixin,
@@ -183,9 +182,6 @@ class WebDashboard(
         # Rate limits (per client IP): login attempts, authenticated config saves
         self._login_rate_limit = SlidingWindowRateLimiter(max_calls=20, window_seconds=900)
         self._config_rate_limit = SlidingWindowRateLimiter(max_calls=120, window_seconds=3600)
-        self._update_check_lock = asyncio.Lock()
-        self._update_check_task: asyncio.Task | None = None
-        self._github_http_session: aiohttp.ClientSession | None = None
         # Serializes config YAML read-modify-write cycles (save/reset/restore/login
         # password persist); concurrent writers would clobber each other's changes.
         self._config_write_lock = asyncio.Lock()
@@ -789,24 +785,12 @@ class WebDashboard(
             logger.info(f"  {base_url}/database - Database")
             logger.info(f"  {base_url}/metrics - Metrics")
 
-            self._github_http_session = aiohttp.ClientSession(
-                headers={"User-Agent": "SkywarnPlus-NG-UpdateCheck/1.0"}
-            )
-            self._update_check_task = asyncio.create_task(self._update_check_background_loop())
-
         except Exception as e:
             logger.error(f"Failed to start web dashboard: {e}")
             raise WebDashboardError(f"Failed to start web dashboard: {e}") from e
 
     async def stop(self) -> None:
         """Stop the web dashboard server."""
-        if self._update_check_task:
-            self._update_check_task.cancel()
-            try:
-                await self._update_check_task
-            except asyncio.CancelledError:
-                pass
-            self._update_check_task = None
         # runner.cleanup() stops every registered site. Stopping the site separately
         # (or calling stop() twice during shutdown) raises "Site ... is not
         # registered in runner", so clear the references to make stop() idempotent.
@@ -817,7 +801,3 @@ class WebDashboard(
                 logger.info("Web dashboard stopped")
         except Exception as e:
             logger.error(f"Error stopping web dashboard: {e}")
-        finally:
-            if self._github_http_session and not self._github_http_session.closed:
-                await self._github_http_session.close()
-            self._github_http_session = None

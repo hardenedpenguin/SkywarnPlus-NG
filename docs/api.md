@@ -100,7 +100,7 @@ Controlled by `monitoring.http_server.auth`.
 **Public (no login)** — operational read-only pages and the GET APIs they need:
 
 - Pages: `/`, `/dashboard`, `/alerts`, `/alerts/history`, `/health`, `/metrics`, `/activity`
-- APIs: `/api/status` (unless `public_status_api: false`), `/api/alerts`, `/api/alerts/history`, `/api/alerts/{id}/audio`, `/api/health`, `/api/health/history`, `/api/metrics`, `/api/activity`, `/api/update-status`
+- APIs: `/api/status` (unless `public_status_api: false`), `/api/alerts`, `/api/alerts/history`, `/api/alerts/{id}/audio`, `/api/health`, `/api/health/history`, `/api/metrics`, `/api/activity`
 - WebSocket `/ws` follows `public_status_api` (same as status)
 
 **Always requires a session** (when auth is enabled):
@@ -383,28 +383,6 @@ When `metric_name` is set:
 ```
 
 Activity types include `alert_processed`, `alert_announced`, `system_status`, `system_event`.
-
-#### `GET /api/update-status`
-
-| | |
-|--|--|
-| Auth | Public |
-| Query | `force=1` — refresh GitHub latest-release cache immediately |
-
-```json
-{
-  "check_enabled": true,
-  "installed_version": "1.6.11",
-  "update_available": false,
-  "latest_version": null,
-  "latest_tag": null,
-  "release_url": null,
-  "checked_at": null,
-  "error": null
-}
-```
-
-Respects `monitoring.update_check` (`enabled`, `interval_hours`, `github_repo`).
 
 ---
 
@@ -753,7 +731,6 @@ These serve the UI; auth rules match the access model above.
 | GET | `/api/health/history` | Public |
 | GET | `/api/metrics` | Public |
 | GET | `/api/activity` | Public |
-| GET | `/api/update-status` | Public |
 | GET | `/api/logs` | Session |
 | GET | `/api/database/stats` | Session |
 | POST | `/api/database/cleanup` | Session |

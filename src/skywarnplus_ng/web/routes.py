@@ -39,7 +39,6 @@ def register_dashboard_routes(app: web.Application, dashboard: Any) -> None:
     app.router.add_get("/api/logs", dashboard.api_logs_handler)
     app.router.add_get("/api/metrics", dashboard.api_metrics_handler)
     app.router.add_get("/api/activity", dashboard.api_activity_handler)
-    app.router.add_get("/api/update-status", dashboard.api_update_status_handler)
     app.router.add_get("/api/database/stats", dashboard.api_database_stats_handler)
     app.router.add_post("/api/database/cleanup", dashboard.api_database_cleanup_handler)
     app.router.add_post("/api/database/optimize", dashboard.api_database_optimize_handler)

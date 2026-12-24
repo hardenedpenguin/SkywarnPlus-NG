@@ -32,7 +32,6 @@ _PUBLIC_GET_API_EXACT: frozenset[str] = frozenset(
         "/api/health/history",
         "/api/metrics",
         "/api/activity",
-        "/api/update-status",
     }
 )
 

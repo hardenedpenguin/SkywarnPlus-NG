@@ -48,10 +48,10 @@ def test_web_dashboard_mro_includes_mixins():
         ConfigApiMixin,
         DatabaseApiMixin,
         HealthLogsApiMixin,
+        MetricsApiMixin,
         NotificationsApiMixin,
         PageHandlersMixin,
         StatusApiMixin,
-        UpdatesMetricsApiMixin,
         WebsocketHandlersMixin,
     )
     from skywarnplus_ng.web.server import WebDashboard
@@ -63,7 +63,7 @@ def test_web_dashboard_mro_includes_mixins():
         NotificationsApiMixin,
         ConfigApiMixin,
         DatabaseApiMixin,
-        UpdatesMetricsApiMixin,
+        MetricsApiMixin,
         HealthLogsApiMixin,
         AlertsApiMixin,
         StatusApiMixin,
