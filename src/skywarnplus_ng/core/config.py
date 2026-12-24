@@ -200,10 +200,11 @@ class TTSConfig(BaseModel):
     slow: bool = Field(False, description="Slow down speech (for gTTS)")
     # asl-tts settings (asl3-tts package; voices in /var/lib/piper-tts)
     voice: str | None = Field(
-        "en_US-norman-medium.onnx",
+        "en_US-kristin-medium.onnx",
         description=(
             "asl-tts -v voice: Piper .onnx filename, or preset male/female/custom "
-            "(asl3-tts 3.0+; default package voice is en_US-norman-medium.onnx)"
+            "(asl3-tts 3.0-5+: female = en_US-kristin-medium.onnx (default), "
+            "male = en_US-john-medium.onnx)"
         ),
     )
     voices_dir: str = Field(
@@ -275,7 +276,7 @@ class TTSConfig(BaseModel):
         if not self.voice and self.model_path:
             object.__setattr__(self, "voice", Path(str(self.model_path)).name)
         if not self.voice:
-            object.__setattr__(self, "voice", "en_US-norman-medium.onnx")
+            object.__setattr__(self, "voice", "en_US-kristin-medium.onnx")
 
 
 class AudioConfig(BaseModel):

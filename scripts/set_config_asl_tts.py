@@ -3,7 +3,7 @@
 Set asl-tts voice and engine in SkywarnPlus-NG config.yaml.
 
 Example:
-    python3 scripts/set_config_asl_tts.py --config /etc/skywarnplus-ng/config.yaml --voice en_US-norman-medium.onnx
+    python3 scripts/set_config_asl_tts.py --config /etc/skywarnplus-ng/config.yaml --voice en_US-kristin-medium.onnx
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ def main() -> None:
     parser.add_argument("--config", required=True, type=Path, help="Path to config.yaml")
     parser.add_argument(
         "--voice",
-        default="en_US-norman-medium.onnx",
+        default="en_US-kristin-medium.onnx",
         help="Piper voice filename under /var/lib/piper-tts",
     )
     parser.add_argument(

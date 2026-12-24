@@ -101,14 +101,17 @@ def _collect_runtime_warnings(config: Any) -> list[str]:
             ASL_TTS_DEFAULT_VOICE,
             asl_tts_voice_is_available,
             asl_tts_voice_model_path,
+            pick_asl_tts_voice,
         )
 
         voice = str(getattr(tts, "voice", "") or ASL_TTS_DEFAULT_VOICE)
-        if not asl_tts_voice_is_available(voice, voices_dir):
+        if not asl_tts_voice_is_available(pick_asl_tts_voice(voice, voices_dir), voices_dir):
             model = asl_tts_voice_model_path(voice, voices_dir) or (voices_dir / voice)
             extra = ""
             if str(voice).strip().lower() == "female":
                 extra = " Or: apt install asl3-tts-voice-kristin."
+            elif str(voice).strip().lower() == "male":
+                extra = " Or: apt install asl3-tts-voice-john."
             warnings.append(
                 f"Piper voice not found: {model}. "
                 "Install voices via asl3-tts / asl-tts-voice or add .onnx + .onnx.json under "

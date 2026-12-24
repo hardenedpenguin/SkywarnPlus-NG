@@ -2531,13 +2531,13 @@
 
     var ttsVoicesCatalog = [];
     var ttsVoiceRegions = ['Americas', 'Europe', 'Asia-Pacific', 'Middle East & Africa', 'Other'];
-    var ttsVoiceDefault = 'en_US-norman-medium.onnx';
+    var ttsVoiceDefault = 'en_US-kristin-medium.onnx';
     var ttsVoiceInstalling = false;
 
     function getDefaultAslVoice(config) {
         if (config?.tts_default_voice) return config.tts_default_voice;
         if (config?.tts_voices?.default) return config.tts_voices.default;
-        return 'en_US-norman-medium.onnx';
+        return 'en_US-kristin-medium.onnx';
     }
 
     function selectedTtsVoiceEntry() {
@@ -2583,7 +2583,7 @@
         const key = String(want).trim();
         const lower = key.toLowerCase();
         if (lower === 'custom') return 'custom';
-        if (lower === 'male') return 'en_US-norman-medium.onnx';
+        if (lower === 'male') return 'en_US-john-medium.onnx';
         if (lower === 'female') return 'en_US-kristin-medium.onnx';
         if (lower.endsWith('.onnx')) return key;
         return key + '.onnx';
@@ -2760,7 +2760,7 @@
                 regionEl.value = regionEntry.region;
             }
         }
-        // Prefer the stored config voice over payload default so "custom" is not replaced by Norman.
+        // Prefer the stored config voice over payload default so "custom" is not replaced by the default voice.
         renderTtsVoiceSelect(wantCurrent || ttsVoiceDefault);
         loadTtsVoices(false);
     }

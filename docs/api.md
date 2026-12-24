@@ -564,13 +564,13 @@ TTS for the county’s configured name; updates `audio_file` in config when poss
 
 ```json
 {
-  "default": "en_US-norman-medium.onnx",
+  "default": "en_US-kristin-medium.onnx",
   "regions": [ ],
   "voices_dir": "/var/lib/piper-tts",
   "voices": [
     {
-      "id": "en_US-norman-medium",
-      "file": "en_US-norman-medium.onnx",
+      "id": "en_US-kristin-medium",
+      "file": "en_US-kristin-medium.onnx",
       "label": "...",
       "installed": true,
       "catalog": true,
@@ -585,7 +585,7 @@ TTS for the county’s configured name; updates `audio_file` in config when poss
 | | |
 |--|--|
 | Auth | Session |
-| Body | `{"voice_id": "en_US-norman-medium"}` (or `"id"`) |
+| Body | `{"voice_id": "en_US-kristin-medium"}` (or `"id"`) |
 
 **200:** `{"success": true, "message": "...", "file": "...", "voice": "..."}`  
 **400** invalid/unknown voice.

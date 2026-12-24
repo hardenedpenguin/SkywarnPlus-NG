@@ -4,7 +4,7 @@ Diagnostic script for asl-tts (asl3-tts package) used by SkywarnPlus-NG.
 
 Example:
     scripts/test_asl_tts.py
-    scripts/test_asl_tts.py --node 546050 --voice en_US-norman-medium.onnx
+    scripts/test_asl_tts.py --node 546050 --voice en_US-kristin-medium.onnx
     scripts/test_asl_tts.py --voice male
 """
 
@@ -17,19 +17,20 @@ import sys
 import tempfile
 from pathlib import Path
 
-DEFAULT_VOICE = "en_US-norman-medium.onnx"
+DEFAULT_VOICE = "en_US-kristin-medium.onnx"
+MALE_VOICE = "en_US-john-medium.onnx"
+NORMAN_VOICE = "en_US-norman-medium.onnx"
 LEGACY_DEFAULT_VOICE = "en_US-amy-low.onnx"
 PRESETS = {
-    "male": DEFAULT_VOICE,
-    "female": "en_US-kristin-medium.onnx",
+    "male": MALE_VOICE,
+    "female": DEFAULT_VOICE,
 }
-# Same soft fallbacks as pick_asl_tts_voice (Norman ↔ Amy package transition).
+# Same soft fallbacks as pick_asl_tts_voice (asl3-tts packaged-voice transitions).
 SOFT_FALLBACKS = {
-    "male": (DEFAULT_VOICE, LEGACY_DEFAULT_VOICE),
-    DEFAULT_VOICE: (LEGACY_DEFAULT_VOICE,),
-    "en_US-norman-medium": (LEGACY_DEFAULT_VOICE,),
-    LEGACY_DEFAULT_VOICE: (DEFAULT_VOICE,),
-    "en_US-amy-low": (DEFAULT_VOICE,),
+    "male": (NORMAN_VOICE, DEFAULT_VOICE, LEGACY_DEFAULT_VOICE),
+    MALE_VOICE: (NORMAN_VOICE, DEFAULT_VOICE, LEGACY_DEFAULT_VOICE),
+    NORMAN_VOICE: (DEFAULT_VOICE, MALE_VOICE, LEGACY_DEFAULT_VOICE),
+    LEGACY_DEFAULT_VOICE: (DEFAULT_VOICE, MALE_VOICE, NORMAN_VOICE),
 }
 
 
@@ -83,8 +84,10 @@ def main() -> int:
             else:
                 voice_path = voices_dir / model_name
                 print(f"✗ Voice missing: {voice_path} (+ .json sidecar)")
-                if voice_key == "female" or model_name == "en_US-kristin-medium.onnx":
+                if voice_key == "female" or model_name == DEFAULT_VOICE:
                     print("  Hint: apt install asl3-tts-voice-kristin")
+                elif voice_key == "male" or model_name == MALE_VOICE:
+                    print("  Hint: apt install asl3-tts-voice-john")
                 return 1
         voice_arg = model_name
         print(f"✓ Voice: {voice_raw} -> {voice_arg}")

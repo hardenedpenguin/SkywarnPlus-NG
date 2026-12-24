@@ -80,9 +80,11 @@ audio:
     tld: "com"
     slow: false
     # asl-tts settings (voices in /var/lib/piper-tts)
-    # Prefer en_US-norman-medium (asl3-tts 3.0+ / -v male). If missing, the engine falls
-    # back to en_US-amy-low for older asl3-tts installs. Presets: male, female, custom.
-    voice: "en_US-norman-medium.onnx"
+    # asl3-tts 3.0-5+ default is en_US-kristin-medium (-v female, always installed with
+    # asl3-tts); -v male is en_US-john-medium (apt install asl3-tts-voice-john).
+    # Missing packaged voices (norman, amy-low, john) fall back to an installed one.
+    # Presets: male, female, custom.
+    voice: "en_US-kristin-medium.onnx"
     # Optional speaking speed for asl3-tts 3.0+ (-l length_scale). 1.0 = voice default.
     # speed: 1.0
     voices_dir: "/var/lib/piper-tts"

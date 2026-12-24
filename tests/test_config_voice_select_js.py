@@ -43,7 +43,7 @@ global.document = {
   createElement: () => ({ value: '', textContent: '', title: '' }),
 };
 global.ttsVoicesCatalog = catalog;
-global.ttsVoiceDefault = 'en_US-norman-medium.onnx';
+global.ttsVoiceDefault = 'en_US-kristin-medium.onnx';
 global.updateTtsVoiceHint = function () {};
 %(functions)s
 renderTtsVoiceSelect(%(want)s);
@@ -103,8 +103,8 @@ CATALOG = [
         "es_MX-ald-medium.onnx", "Ald — Spanish (Mexico), medium", installed=False, curated=True
     ),
     _voice(
-        "en_US-norman-medium.onnx",
-        "Norman — English (United States), medium",
+        "en_US-kristin-medium.onnx",
+        "Kristin — English (United States), medium",
         installed=False,
         curated=True,
     ),

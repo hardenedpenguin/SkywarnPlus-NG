@@ -1,7 +1,7 @@
 {
   "catalog_version": "piper-voices",
   "source": "https://huggingface.co/rhasspy/piper-voices/raw/main/voices.json",
-  "asl3_tts_notes": "asl3-tts 3.0+ ships en_US-norman-medium (curated=true, preset male). en_US-amy-low remains listed for older installs but curated=false.",
+  "asl3_tts_notes": "asl3-tts 3.0-5+ ships en_US-kristin-medium (preset female, default) and en_US-john-medium (preset male, asl3-tts-voice-john); both curated. en_US-norman-medium (earlier 3.0 male) and en_US-amy-low (pre-3.0) remain listed for older installs.",
   "regions": [
     "Americas",
     "Europe",
@@ -404,7 +404,7 @@
       "language": "English",
       "locale": "en_US",
       "quality": "medium",
-      "curated": false
+      "curated": true
     },
     "en_US-kathleen-low": {
       "label": "Kathleen — English (United States), low",

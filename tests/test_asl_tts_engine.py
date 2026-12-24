@@ -9,10 +9,10 @@ from skywarnplus_ng.audio.tts_engine import AslTTSEngine, TTSEngineError
 from skywarnplus_ng.core.config import TTSConfig
 
 
-def _make_config(tmp_path: Path, voice: str = "en_US-norman-medium.onnx") -> TTSConfig:
+def _make_config(tmp_path: Path, voice: str = "en_US-kristin-medium.onnx") -> TTSConfig:
     voices_dir = tmp_path / "piper-tts"
     voices_dir.mkdir(exist_ok=True)
-    for name in ("en_US-norman-medium.onnx", "en_US-kristin-medium.onnx"):
+    for name in ("en_US-john-medium.onnx", "en_US-kristin-medium.onnx"):
         (voices_dir / name).write_text("fake")
         (voices_dir / f"{name}.json").write_text("{}")
     return TTSConfig(
@@ -69,13 +69,13 @@ def test_asl_tts_male_preset_resolves(tmp_path: Path) -> None:
     with patch("skywarnplus_ng.audio.tts_engine.subprocess.run", side_effect=fake_run):
         engine = AslTTSEngine(config)
         # Expand preset to .onnx so pre-3.0 CLIs never see -v male
-        assert engine.voice == "en_US-norman-medium.onnx"
+        assert engine.voice == "en_US-john-medium.onnx"
         assert engine.is_available() is True
         assert engine._supports_length_scale is False
         engine.synthesize("Male preset", tmp_path / "out.ulaw")
 
     assert synth_cmds
-    assert synth_cmds[0][synth_cmds[0].index("-v") + 1] == "en_US-norman-medium.onnx"
+    assert synth_cmds[0][synth_cmds[0].index("-v") + 1] == "en_US-john-medium.onnx"
 
 
 def test_asl_tts_falls_back_to_amy_when_norman_missing(tmp_path: Path) -> None:
@@ -97,11 +97,31 @@ def test_asl_tts_falls_back_to_amy_when_norman_missing(tmp_path: Path) -> None:
     assert engine.voice == "en_US-amy-low.onnx"
 
 
+def test_asl_tts_falls_back_to_kristin_when_norman_purged(tmp_path: Path) -> None:
+    """asl3-tts 3.0-5 + apt autoremove purges Norman; Kristin is always installed."""
+    voices_dir = tmp_path / "piper-tts"
+    voices_dir.mkdir()
+    (voices_dir / "en_US-kristin-medium.onnx").write_text("fake")
+    (voices_dir / "en_US-kristin-medium.onnx.json").write_text("{}")
+    binary = tmp_path / "asl-tts"
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o755)
+    config = TTSConfig(
+        engine="asl-tts",
+        voice="en_US-norman-medium.onnx",
+        voices_dir=str(voices_dir),
+        asl_tts_binary=str(binary),
+        node_number=546050,
+    )
+    engine = AslTTSEngine(config)
+    assert engine.voice == "en_US-kristin-medium.onnx"
+
+
 def test_asl_tts_cli_arg_uses_onnx_filename(tmp_path: Path) -> None:
     binary = tmp_path / "asl-tts"
     binary.write_text("#!/bin/sh\nexit 0\n")
     binary.chmod(0o755)
-    config = _make_config(tmp_path, voice="en_US-norman-medium")
+    config = _make_config(tmp_path, voice="en_US-john-medium")
     config.asl_tts_binary = str(binary)
     engine = AslTTSEngine(config)
 
@@ -114,9 +134,9 @@ def test_asl_tts_cli_arg_uses_onnx_filename(tmp_path: Path) -> None:
         return MagicMock(returncode=0, stdout="", stderr="")
 
     with patch("skywarnplus_ng.audio.tts_engine.subprocess.run", side_effect=fake_run):
-        engine.synthesize("Norm test", tmp_path / "out.ulaw")
+        engine.synthesize("John test", tmp_path / "out.ulaw")
 
-    assert captured[0][captured[0].index("-v") + 1] == "en_US-norman-medium.onnx"
+    assert captured[0][captured[0].index("-v") + 1] == "en_US-john-medium.onnx"
 
 
 def test_asl_tts_rejects_voice_without_json_sidecar(tmp_path: Path) -> None:
@@ -233,7 +253,7 @@ def test_asl_tts_omits_length_scale_on_legacy_cli(tmp_path: Path) -> None:
 
 def test_asl_tts_speed_zero_coerced_for_upgrade_bc() -> None:
     # Older configs could store speed: 0 while asl-tts ignored it; keep loading.
-    cfg = TTSConfig(engine="asl-tts", voice="en_US-norman-medium.onnx", speed=0.0)
+    cfg = TTSConfig(engine="asl-tts", voice="en_US-kristin-medium.onnx", speed=0.0)
     assert cfg.speed == 1.0
 
 

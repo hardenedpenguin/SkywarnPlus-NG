@@ -22,23 +22,54 @@ DEFAULT_REGIONS = [
     "Other",
 ]
 
-# asl3-tts 3.0+ ships en_US-norman-medium (male). Older packages shipped amy-low.
-ASL_TTS_DEFAULT_VOICE = "en_US-norman-medium.onnx"
+# asl3-tts 3.0-5+: asl3-tts depends on asl3-tts-voice-kristin (preset female, the default);
+# preset male is en_US-john-medium (asl3-tts-voice-john). Earlier 3.0 builds shipped
+# en_US-norman-medium as male (now a transitional package), and pre-3.0 shipped amy-low.
+ASL_TTS_DEFAULT_VOICE = "en_US-kristin-medium.onnx"
+ASL_TTS_MALE_VOICE = "en_US-john-medium.onnx"
+ASL_TTS_RETIRED_NORMAN_VOICE = "en_US-norman-medium.onnx"
 ASL_TTS_LEGACY_DEFAULT_VOICE = "en_US-amy-low.onnx"
 ASL_TTS_VOICE_PRESETS: dict[str, str | None] = {
-    "male": "en_US-norman-medium.onnx",
-    "female": "en_US-kristin-medium.onnx",
+    "male": ASL_TTS_MALE_VOICE,
+    "female": ASL_TTS_DEFAULT_VOICE,
     "custom": None,  # resolved by /etc/asl3-tts/asl3-tts.conf
 }
 
-# Soft fallbacks when a package default/preset voice is missing (keep older nodes working).
-_ASL_TTS_SOFT_FALLBACKS: dict[str, tuple[str, ...]] = {
-    "male": (ASL_TTS_DEFAULT_VOICE, ASL_TTS_LEGACY_DEFAULT_VOICE),
-    ASL_TTS_DEFAULT_VOICE: (ASL_TTS_LEGACY_DEFAULT_VOICE,),
-    "en_US-norman-medium": (ASL_TTS_LEGACY_DEFAULT_VOICE,),
-    ASL_TTS_LEGACY_DEFAULT_VOICE: (ASL_TTS_DEFAULT_VOICE,),
-    "en_US-amy-low": (ASL_TTS_DEFAULT_VOICE,),
-}
+# Packaged voice files may be symlinks from voices_dir into the asl3-tts package tree.
+TRUSTED_VOICE_TARGET_DIRS: tuple[Path, ...] = (Path("/usr/lib/piper-tts/voices"),)
+
+
+def _with_bare_names(table: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+    out = dict(table)
+    for key, value in table.items():
+        if key.endswith(".onnx"):
+            out.setdefault(key.removesuffix(".onnx"), value)
+    return out
+
+
+# Soft fallbacks when a packaged default/preset voice is missing, so asl3-tts package
+# transitions (amy-low -> norman -> kristin/john) never leave a node unable to speak.
+# "female" stays strict: Kristin is a hard dependency of asl3-tts 3.0-5+.
+_ASL_TTS_SOFT_FALLBACKS: dict[str, tuple[str, ...]] = _with_bare_names(
+    {
+        "male": (ASL_TTS_RETIRED_NORMAN_VOICE, ASL_TTS_DEFAULT_VOICE, ASL_TTS_LEGACY_DEFAULT_VOICE),
+        ASL_TTS_MALE_VOICE: (
+            ASL_TTS_RETIRED_NORMAN_VOICE,
+            ASL_TTS_DEFAULT_VOICE,
+            ASL_TTS_LEGACY_DEFAULT_VOICE,
+        ),
+        ASL_TTS_RETIRED_NORMAN_VOICE: (
+            ASL_TTS_DEFAULT_VOICE,
+            ASL_TTS_MALE_VOICE,
+            ASL_TTS_LEGACY_DEFAULT_VOICE,
+        ),
+        ASL_TTS_LEGACY_DEFAULT_VOICE: (
+            ASL_TTS_DEFAULT_VOICE,
+            ASL_TTS_MALE_VOICE,
+            ASL_TTS_RETIRED_NORMAN_VOICE,
+        ),
+    }
+)
 
 VOICE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 HF_PATH_RE = re.compile(r"^[a-zA-Z0-9._/-]+$")
@@ -104,7 +135,7 @@ def expand_asl_tts_voice_for_cli(voice: str | None) -> str:
 
 def pick_asl_tts_voice(configured: str | None, voices_dir: Path) -> str:
     """
-    Choose a usable voice, with soft fallbacks for the Norman↔Amy package transition.
+    Choose a usable voice, with soft fallbacks across asl3-tts packaged-voice transitions.
 
     Available male/female presets are expanded to their ``.onnx`` filenames so
     synthesis always passes a filename-based ``-v`` (works on pre-3.0 and 3.0+).
@@ -211,7 +242,7 @@ def load_voice_catalog_data() -> dict[str, Any]:
 
 
 def list_installed_voice_files(voices_dir: Path) -> dict[str, Path]:
-    """Map voice filename (e.g. en_US-norman-medium.onnx) to resolved path."""
+    """Map voice filename (e.g. en_US-kristin-medium.onnx) to resolved path."""
     installed: dict[str, Path] = {}
     if not voices_dir.is_dir():
         return installed
@@ -219,6 +250,12 @@ def list_installed_voice_files(voices_dir: Path) -> dict[str, Path]:
         root = voices_dir.resolve()
     except OSError:
         return installed
+    allowed_roots = [root]
+    for trusted in TRUSTED_VOICE_TARGET_DIRS:
+        try:
+            allowed_roots.append(trusted.resolve())
+        except OSError:
+            continue
     try:
         candidates = sorted(root.glob("*.onnx"), key=lambda p: p.name.lower())
     except OSError:
@@ -227,8 +264,10 @@ def list_installed_voice_files(voices_dir: Path) -> dict[str, Path]:
         try:
             if not model.exists():
                 continue
-            model.resolve().relative_to(root)
-        except (ValueError, OSError):
+            target = model.resolve()
+        except OSError:
+            continue
+        if not any(target.is_relative_to(allowed) for allowed in allowed_roots):
             continue
         config_path = model.with_suffix(model.suffix + ".json")
         if not config_path.exists():
@@ -316,7 +355,7 @@ def install_voice(
     Download and install a catalog voice via the privileged install script.
 
     Returns:
-        Installed voice filename (e.g. en_US-norman-medium.onnx).
+        Installed voice filename (e.g. en_US-kristin-medium.onnx).
     """
     normalized = voice_id.removesuffix(".onnx").strip()
     if not VOICE_ID_RE.match(normalized):

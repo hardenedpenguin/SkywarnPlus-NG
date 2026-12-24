@@ -71,7 +71,8 @@ class AslTTSEngine:
         self.config = config
         self.binary = _resolve_asl_tts_binary(config)
         self.voices_dir = Path(config.voices_dir or "/var/lib/piper-tts")
-        # Soft-fallback Norman↔Amy so asl3-tts <3.0 nodes keep working.
+        # Soft-fallback across packaged voices (amy-low / norman / kristin / john) so asl3-tts
+        # upgrades that drop a voice don't leave the node unable to speak.
         self.voice = pick_asl_tts_voice(config.voice or ASL_TTS_DEFAULT_VOICE, self.voices_dir)
         self.node_number = int(config.node_number or 1)
         self._supports_length_scale = _asl_tts_supports_length_scale(self.binary)
@@ -88,7 +89,7 @@ class AslTTSEngine:
         if not self.voice:
             raise TTSEngineError(
                 "audio.tts.voice is required for asl-tts "
-                "(e.g. en_US-norman-medium.onnx, male, or female)"
+                "(e.g. en_US-kristin-medium.onnx, male, or female)"
             )
 
         if self.voice == "custom":
@@ -104,6 +105,8 @@ class AslTTSEngine:
         extra = ""
         if self.voice in ("female", "en_US-kristin-medium.onnx"):
             extra = " Install with: apt install asl3-tts-voice-kristin."
+        elif self.voice in ("male", "en_US-john-medium.onnx"):
+            extra = " Install with: apt install asl3-tts-voice-john."
         if hint.is_file() and not sidecar.is_file():
             detail = f"Piper voice config missing: {sidecar} (.onnx.json sidecar required)"
         else:
