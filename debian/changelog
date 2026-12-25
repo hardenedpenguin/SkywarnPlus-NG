@@ -1,3 +1,31 @@
+skywarnplus-ng (2.0.0-1) unstable; urgency=medium
+
+  * Remote ASL3 nodes: one central skywarnplus-ng can now deliver alert audio,
+    tail messages, courtesy tones and ID swaps to any number of remote
+    AllStarLink 3 hosts over SSH. Configure hosts under "hosts:" and set
+    "host:" (and optionally "playback_mode:") on each node; the dashboard,
+    configuration page, REST API (/api/hosts/ssh-key, /api/hosts/{name}/test,
+    /api/nodes/{node}/test-audio) and "skycontrol hosts pubkey|list|test"
+    manage and verify them. See docs/remote-nodes.md.
+  * New package skywarnplus-ng-remote (Architecture: all, stdlib-only) for the
+    remote ASL3 hosts: a restricted SSH agent plus a validating asterisk-ctl
+    helper. Authorize the central key with skywarnplus-remote-authorize. The
+    skywarn account home is root-owned; planted symlinks are replaced and the
+    agent cannot modify its own authorized_keys. asterisk-ctl and the
+    authorize tool no longer follow symlinks as root.
+  * Per-host mobile GPS: each remote host may use its own gpsd or static
+    coordinates, with independent hysteresis and forecast-zone tracking.
+    A failing GPS source no longer stops alert processing for other nodes.
+  * Remote asset sync is cache-safe: caches are invalidated before remote
+    changes, on reconnect or agent change, and after a TTL; incomplete tail
+    renders are retried; remote cleanup also runs when no counties are active.
+  * skycontrol is now a proper package entry point (cli/ is a package).
+    "skycontrol hosts pubkey" refuses to run as root.
+  * Release tooling: CI verifies the remote package; the architecture-
+    independent .deb is published once with the amd64 build.
+
+ -- Jory A. Pratt <geekypenguin@gmail.com>  Fri, 25 Dec 2026 09:50:00 -0600
+
 skywarnplus-ng (1.6.12-1) unstable; urgency=medium
 
   * TTS: align with asl3-tts 3.0-5. Kristin (en_US-kristin-medium) is the new
