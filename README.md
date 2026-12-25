@@ -19,7 +19,7 @@ Weather alerts for Asterisk / app_rpt nodes — voice announcements, DTMF SkyDes
 
 Modern rewrite of [SkywarnPlus](https://github.com/Mason10198/SkywarnPlus) by Mason Nelson (N5LSN/WRKF394). Release notes: [GitHub Releases](https://github.com/hardenedpenguin/SkywarnPlus-NG/releases).
 
-**Current release:** [v2.0.0](https://github.com/hardenedpenguin/SkywarnPlus-NG/releases/tag/v2.0.0)
+**Current release:** [v2.0.1](https://github.com/hardenedpenguin/SkywarnPlus-NG/releases/tag/v2.0.1)
 
 > **New in 2.0 — central + remote nodes:** one `skywarnplus-ng` can now announce alerts on **remote AllStarLink 3 hosts** over SSH. Remote hosts only need the small **`skywarnplus-ng-remote`** package (no Piper, ffmpeg, or virtualenv). **Nothing changes for existing single-node installs** — without a `hosts:` section, SkywarnPlus-NG runs exactly as before. See [Central server with remote nodes](#central-server-with-remote-nodes-new-in-20).
 

@@ -45,7 +45,7 @@ class NWSApiConfig(BaseModel):
     base_url: str = Field("https://api.weather.gov", description="NWS API base URL")
     timeout: int = Field(30, description="Request timeout in seconds")
     user_agent: str = Field(
-        "SkywarnPlus-NG/2.0.0 (+https://github.com/hardenedpenguin/SkywarnPlus-NG)",
+        "SkywarnPlus-NG/2.0.1 (+https://github.com/hardenedpenguin/SkywarnPlus-NG)",
         description=(
             "User-Agent for api.weather.gov (must identify the app and a contact URL or email)"
         ),
