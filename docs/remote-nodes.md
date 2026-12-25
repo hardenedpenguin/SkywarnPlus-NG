@@ -24,7 +24,7 @@ Run **one central `skywarnplus-ng` instance** (on an ASL3 host or a standalone D
 
 ### 1. Install `skywarnplus-ng-remote` on each remote ASL3 host
 
-From the APT repository (or using the `skywarnplus-ng-remote_*_all.deb` release artifact):
+The remote host needs the same [hardenedpenguin APT repository](debian.md#apt-repository) as a normal install. `Unable to locate package skywarnplus-ng-remote` means that repository is missing, or `apt update` has not been run since it was added. You can also install the `skywarnplus-ng-remote_*_all.deb` file from [GitHub Releases](https://github.com/hardenedpenguin/SkywarnPlus-NG/releases).
 
 ```bash
 sudo apt update
@@ -48,7 +48,15 @@ Copy the printed command:
 sudo skywarnplus-remote-authorize 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA... skywarnplus-ng@central'
 ```
 
-Run that command on each **remote ASL3 host**. Re-running it with the same key is idempotent.
+Run that command on each **remote ASL3 host**. Use the command `skycontrol hosts pubkey` prints, as one line. The example above is a placeholder.
+
+The installed command is `skywarnplus-remote-authorize` (in `/usr/sbin`). Re-running it with the same key is safe. If that key was added earlier without the agent restriction (`ssh-copy-id`, or a plain `ssh-ed25519` line), the command rewrites the line to:
+
+```text
+command="/usr/libexec/skywarnplus-remote/agent",restrict ssh-ed25519 AAAA... comment
+```
+
+and prints `Updated key`. A line that is already restricted is left alone.
 
 ### 3. Configure hosts and nodes on the central server
 
@@ -116,6 +124,30 @@ Or in the web dashboard:
 
 - Click **Test Host** next to a host under **Configuration → Remote ASL3 Hosts** to verify SSH auth, agent version, and `rpt localnodes`.
 - Click **Chime** next to any node (on **Dashboard → ASL3 Nodes** or **Configuration → Target Nodes**) to play `Boop.wav` on that single node.
+
+### Tailscale
+
+A Tailscale address (`100.x.y.z`) or MagicDNS name works as the host **Address**. Tailscale is only the network path. OpenSSH on the remote host still has to accept the connection on port 22, and the `skywarn` key still has to be restricted to the agent.
+
+**Tailscale SSH must be off** on each remote host. When it is on (`tailscale set --ssh` or `tailscale up --ssh`), Tailscale takes port 22 on the Tailscale IP and ignores `authorized_keys`, including the forced agent command. The central server then reaches a normal shell. **Test Host** sends the agent command `ping`, and the shell replies:
+
+```text
+ping: usage error: Destination address required
+```
+
+That reply means the agent did not run. The same text appears when the key is present but not restricted.
+
+On the remote host:
+
+```bash
+tailscale debug prefs | grep -i RunSSH
+sudo cat /var/lib/skywarnplus-remote/.ssh/authorized_keys
+```
+
+- `RunSSH` true: turn Tailscale SSH off with `sudo tailscale set --ssh=false`. Tailscale networking stays up, and OpenSSH keeps port 22.
+- The central key line must start with `command="/usr/libexec/skywarnplus-remote/agent",restrict`. If it does not, re-run `skywarnplus-remote-authorize` with the key from the central server.
+
+A LAN address for the same host avoids Tailscale SSH, because Tailscale claims port 22 only on the Tailscale IP. If the LAN address works and the `100.x` address returns the `ping` error, Tailscale SSH is intercepting the connection.
 
 ---
 
@@ -257,6 +289,8 @@ Voice alerts, retries, quiet-hours hold/release, tail messages, courtesy tones, 
 | Symptom | Cause & Fix |
 |---------|-------------|
 | `Permission denied (publickey)` | Run `skycontrol hosts pubkey` on central and execute the `sudo skywarnplus-remote-authorize '...'` command on the remote host. |
+| `ping: usage error: Destination address required` | The remote shell ran `ping`, so the agent did not. Re-run `skywarnplus-remote-authorize` so the key is restricted to the agent, and turn Tailscale SSH off on the remote (`sudo tailscale set --ssh=false`). See [Tailscale](#tailscale). |
+| `Unable to locate package skywarnplus-ng-remote` | Add the hardenedpenguin APT repository on the remote host, then `sudo apt update`. See [Debian install](debian.md#apt-repository). |
 | `Host key verification failed` | Remote host was reinstalled or its SSH host key changed. Remove the stale entry from `<data_dir>/ssh/known_hosts` (typically `/var/lib/skywarnplus-ng/data/ssh/known_hosts`) and re-test. |
 | `Node(s) [546054] are not hosted on uno` | `asterisk -rx "rpt localnodes"` on `uno` did not list `546054`. Verify `rpt.conf` and `systemctl status asterisk` on `uno`. |
 | DTMF 841–849 does nothing on a remote node | 1) On the remote: `sudo -u asterisk /usr/libexec/skywarnplus-remote/describe-request <node> 1` should exit 0 and `sudo ls /var/lib/skywarnplus-remote/requests` (the directory is private to `skywarn` and `asterisk`) should show a file that disappears within seconds (if it stays, the central server is not collecting). 2) `skydescribe.conf` missing or not enabled for the node, or app_rpt not reloaded: re-run `sudo skywarnplus-remote-dtmf-conf`. 3) Central log says the remote agent is `too old`: upgrade `skywarnplus-ng-remote`. 4) Central log says `not a node configured on that host`: the node must be listed under `asterisk.nodes` with the right `host:`. |

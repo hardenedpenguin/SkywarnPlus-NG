@@ -70,12 +70,14 @@ Choose one layout per node:
 In the central layout the **central server** polls NWS, renders the voice audio once, tracks quiet hours/retries, and serves the dashboard. It sends audio, tail messages, courtesy tones, and ID swaps to each remote host over **SSH** (restricted key, no shell access). Each node can use its own static position or live **gpsd**, so a mobile node follows its own forecast zone.
 
 ```bash
-# On each remote ASL3 node (Debian 12 or 13, amd64 or arm64):
+# On each remote ASL3 node (Debian 12 or 13, amd64 or arm64).
+# The node needs the same APT repository as the central server.
+sudo apt update
 sudo apt install skywarnplus-ng-remote
 
 # On the central server: show the key to authorize, then run the printed command on each remote
 sudo -u asterisk /var/lib/skywarnplus-ng/venv/bin/skycontrol hosts pubkey
-#   -> on the remote:  sudo skywarnplus-remote-authorize 'ssh-ed25519 AAAA... skywarnplus-ng@central'
+#   -> paste that printed command on the remote (not a placeholder key)
 ```
 
 Then add the remote under **Configuration → Remote ASL3 Hosts** (or `hosts:` in `config.yaml`), assign the node to it, and verify:
@@ -102,6 +104,7 @@ Notes:
 
 - The central package still depends on `asl3-asterisk` (it is not required to be running a node when every node has a `host:`).
 - If you already run SkywarnPlus-NG on a node that you now want to control centrally, remove it there (`sudo apt purge skywarnplus-ng`), install `skywarnplus-ng-remote` instead, and take over that node's counties/GPS settings on the central server. The remote package writes its own `skydescribe.conf`, so DTMF 841–849 keeps working on that node (the central server answers, see [docs/remote-nodes.md](docs/remote-nodes.md#remote-skydescribe-dtmf-841849)); if the host has a single node, keep the existing `functions-skydescribe` include in that node's `rpt.conf`. If the host has several nodes, change each node's functions stanza to inherit its own `functions-skydescribe-<node>` template instead (the plain name is only defined for a single node) and reload app_rpt.
+- A Tailscale address can be the remote host address. Tailscale SSH must be off on the remote, because it ignores the restricted `skywarn` key. See **[docs/remote-nodes.md](docs/remote-nodes.md#tailscale)**.
 - Full guide (SSH setup, per-host GPS, remote tail/CT/ID, troubleshooting): **[docs/remote-nodes.md](docs/remote-nodes.md)**.
 
 ## After install

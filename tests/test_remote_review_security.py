@@ -64,11 +64,11 @@ def test_authorize_ignores_commented_and_blank_duplicates(tmp_path):
     keys = tmp_path / "authorized_keys"
     blob = _ed25519_key().split()[1]
     keys.write_text(f"# ssh-ed25519 {blob} disabled\n\n")
-    assert authorize_key(_ed25519_key(), keys) is True
+    assert authorize_key(_ed25519_key(), keys) == "added"
     lines = keys.read_text().splitlines()
     assert lines[:2] == [f"# ssh-ed25519 {blob} disabled", ""]
     assert lines[2].startswith('command="/usr/libexec/skywarnplus-remote/agent",restrict ')
-    assert authorize_key(_ed25519_key(), keys) is False
+    assert authorize_key(_ed25519_key(), keys) == "unchanged"
 
 
 # --- asterisk-ctl -------------------------------------------------------------------------

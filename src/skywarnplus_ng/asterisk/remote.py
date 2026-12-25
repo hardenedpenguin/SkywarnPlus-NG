@@ -301,10 +301,14 @@ class RemoteHostClient:
             pass
         if not isinstance(reply, dict):
             detail = stderr_text or stdout_text or f"exit {process.returncode}"
-            err_msg = (
-                f"{self.name}: unexpected reply to '{remote_args[0]}' "
-                f"(is skywarnplus-ng-remote installed and the key authorized?): {detail}"
-            )
+            hint = "is skywarnplus-ng-remote installed and the key authorized?"
+            if "Destination address required" in detail or detail.startswith("ping:"):
+                hint = (
+                    "the remote shell ran ping, so this key is not restricted to the "
+                    "agent (re-run skywarnplus-remote-authorize) or Tailscale SSH is "
+                    "answering on port 22"
+                )
+            err_msg = f"{self.name}: unexpected reply to '{remote_args[0]}' ({hint}): {detail}"
             self._record_reachability(False, error=err_msg)
             raise RemoteHostError(err_msg, code="protocol")
         if not reply.get("ok"):

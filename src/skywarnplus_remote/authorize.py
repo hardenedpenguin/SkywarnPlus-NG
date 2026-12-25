@@ -72,16 +72,28 @@ def _line_blob(line: str) -> str | None:
     return None
 
 
-def authorize_key(key_text: str, authorized_keys: Path) -> bool:
+def _agent_restriction() -> str:
+    return f'command="{AGENT_PATH}",restrict'
+
+
+def _line_is_restricted(line: str) -> bool:
+    """True when this key line can run only the agent."""
+    return line.strip().startswith(_agent_restriction() + " ")
+
+
+def authorize_key(key_text: str, authorized_keys: Path) -> str:
     """
-    Add the key restricted to the agent.
+    Add the key restricted to the agent, or repair a line that lacks that restriction.
 
     As root the ``.ssh`` directory and file end up ``root:skywarn`` (0750/0640) so the
     agent account cannot rewrite its own keys; sshd StrictModes accepts root-owned paths.
     ``.ssh`` and ``authorized_keys`` are never followed through symlinks.
 
+    A key added earlier with ``ssh-copy-id`` or by hand is rewritten to the restricted
+    line. A line that already has the agent restriction is left unchanged.
+
     Returns:
-        False when the key was already authorized (the file is left unchanged).
+        ``"added"``, ``"updated"``, or ``"unchanged"``.
     """
     blob, comment = parse_public_key(key_text)
     path = Path(os.path.abspath(authorized_keys))
@@ -89,14 +101,32 @@ def authorize_key(key_text: str, authorized_keys: Path) -> bool:
     dir_fd = _open_key_dir(path.parent, owner)
     try:
         existing = _read_lines(dir_fd, path)
-        if any(_line_blob(line) == blob for line in existing):
-            return False
-        _write_authorized_keys(
-            dir_fd, path.name, [*existing, authorized_line(blob, comment)], owner
-        )
+        kept: list[str] = []
+        seen = False
+        changed = False
+        for line in existing:
+            if _line_blob(line) != blob:
+                kept.append(line)
+                continue
+            if seen:
+                changed = True
+                continue
+            seen = True
+            if _line_is_restricted(line):
+                kept.append(line)
+            else:
+                kept.append(authorized_line(blob, comment))
+                changed = True
+        if not seen:
+            kept.append(authorized_line(blob, comment))
+            _write_authorized_keys(dir_fd, path.name, kept, owner)
+            return "added"
+        if changed:
+            _write_authorized_keys(dir_fd, path.name, kept, owner)
+            return "updated"
     finally:
         os.close(dir_fd)
-    return True
+    return "unchanged"
 
 
 def _open_key_dir(directory: Path, owner: pwd.struct_passwd | None) -> int:
@@ -178,12 +208,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("skywarnplus-remote-authorize: run as root (sudo)", file=sys.stderr)
         return 1
     try:
-        added = authorize_key(" ".join(args.key), args.authorized_keys)
+        result = authorize_key(" ".join(args.key), args.authorized_keys)
     except (AuthorizeError, KeyError, OSError) as e:
         print(f"skywarnplus-remote-authorize: {e}", file=sys.stderr)
         return 1
-    if added:
+    if result == "added":
         print(f"Authorized key for the {SERVICE_USER} agent in {args.authorized_keys}")
+    elif result == "updated":
+        print(
+            f"Updated key for the {SERVICE_USER} agent in {args.authorized_keys}: "
+            "it is now restricted to the agent"
+        )
     else:
         print(f"Key already authorized in {args.authorized_keys}")
     return 0

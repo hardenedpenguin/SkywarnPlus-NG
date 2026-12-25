@@ -245,8 +245,8 @@ def _ed25519_key(seed: int = 1, comment: str = "skywarnplus-ng@crazyman") -> str
 
 def test_authorize_adds_restricted_key_once(tmp_path):
     keys = tmp_path / ".ssh" / "authorized_keys"
-    assert authorize_key(_ed25519_key(), keys) is True
-    assert authorize_key(_ed25519_key(comment="other"), keys) is False
+    assert authorize_key(_ed25519_key(), keys) == "added"
+    assert authorize_key(_ed25519_key(comment="other"), keys) == "unchanged"
     lines = keys.read_text().splitlines()
     assert len(lines) == 1
     assert lines[0].startswith(
@@ -256,7 +256,7 @@ def test_authorize_adds_restricted_key_once(tmp_path):
     assert stat.S_IMODE(keys.stat().st_mode) == 0o600
     assert stat.S_IMODE(keys.parent.stat().st_mode) == 0o700
 
-    assert authorize_key(_ed25519_key(seed=2), keys) is True
+    assert authorize_key(_ed25519_key(seed=2), keys) == "added"
     assert len(keys.read_text().splitlines()) == 2
 
 
@@ -292,7 +292,31 @@ def test_central_key_format_is_accepted(tmp_path):
     from skywarnplus_ng.asterisk.remote import ensure_ssh_keypair
 
     _, public_line = ensure_ssh_keypair(tmp_path)
-    assert authorize_key(public_line, tmp_path / "authorized_keys") is True
+    assert authorize_key(public_line, tmp_path / "authorized_keys") == "added"
+
+
+def test_authorize_restricts_a_key_that_was_added_plain(tmp_path):
+    keys = tmp_path / "authorized_keys"
+    blob = _ed25519_key().split()[1]
+    keys.write_text(f"ssh-ed25519 {blob} copied-by-hand\n")
+    assert authorize_key(_ed25519_key(), keys) == "updated"
+    lines = keys.read_text().splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(
+        'command="/usr/libexec/skywarnplus-remote/agent",restrict ssh-ed25519 '
+    )
+    assert authorize_key(_ed25519_key(), keys) == "unchanged"
+
+
+def test_authorize_replaces_a_restriction_that_is_not_the_agent(tmp_path):
+    keys = tmp_path / "authorized_keys"
+    blob = _ed25519_key().split()[1]
+    keys.write_text(f'command="/bin/sh",restrict ssh-ed25519 {blob} other\n')
+    assert authorize_key(_ed25519_key(), keys) == "updated"
+    assert keys.read_text().splitlines() == [
+        f'command="/usr/libexec/skywarnplus-remote/agent",restrict ssh-ed25519 {blob} '
+        "skywarnplus-ng@crazyman"
+    ]
 
 
 def test_main_requires_root_for_default_path(capsys, monkeypatch):

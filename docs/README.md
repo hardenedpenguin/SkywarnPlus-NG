@@ -18,7 +18,7 @@ Guides for optional features beyond the install steps in the main [README](../RE
 
 | Guide | What it covers |
 |-------|----------------|
-| [Remote ASL3 nodes](remote-nodes.md) | `skywarnplus-ng-remote` setup, SSH key authorization, per-host `gpsd`, remote tail/CT/ID sync |
+| [Remote ASL3 nodes](remote-nodes.md) | `skywarnplus-ng-remote` setup, SSH key authorization, Tailscale, per-host `gpsd`, remote tail/CT/ID sync |
 | [Debian install](debian.md) | APT repository, `.deb12` / `.deb13` packages, `skywarnplus-ng-remote` |
 | [HTTP API](api.md) | Auth, `base_path`, curl examples, and full route catalog for integrations |
 | [County codes](../CountyCodes.md) | NWS county codes for **Configuration → Counties** |
