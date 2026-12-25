@@ -972,9 +972,10 @@
         card.classList.remove('hidden');
 
         var hosts = (status && status.hosts && typeof status.hosts === 'object') ? status.hosts : {};
+        // HTTP status carries alerts_by_node; WebSocket status carries the same metadata as nodes_meta.
         var byNode = (status && status.alerts_by_node && typeof status.alerts_by_node === 'object')
             ? status.alerts_by_node
-            : {};
+            : ((status && status.nodes_meta && typeof status.nodes_meta === 'object') ? status.nodes_meta : {});
         var stateDelivery = (status && status.node_delivery && typeof status.node_delivery === 'object')
             ? status.node_delivery
             : {};

@@ -1,6 +1,6 @@
 # Remote ASL3 Nodes (`skywarnplus-ng-remote`)
 
-Run **one central `skywarnplus-ng` instance** (on an ASL3 host or a standalone Debian VM without Asterisk) and deliver voice alerts, tail messages, courtesy tones, ID swaps, and mobile GPS zone tracking to **one or more remote AllStarLink 3 hosts** over SSH.
+Run **one central `skywarnplus-ng` instance** (on an ASL3 host or a standalone Debian VM with no local AllStarLink nodes) and deliver voice alerts, tail messages, courtesy tones, ID swaps, and mobile GPS zone tracking to **one or more remote AllStarLink 3 hosts** over SSH.
 
 ---
 
@@ -12,8 +12,9 @@ Run **one central `skywarnplus-ng` instance** (on an ASL3 host or a standalone D
    - Uploads each alert audio file **once per host** (content-addressed by SHA-256), even when multiple nodes live on that host, then triggers `rpt localplay` or `rpt playback` per node.
 2. **Remote ASL3 host (`skywarnplus-ng-remote`):**
    - Architecture-independent (`all`), stdlib-only Python helper package — no `piper-tts`, `ffmpeg`, `numpy`, or virtualenv required on the remote node.
-   - Creates unprivileged system user `skywarn` (`/var/lib/skywarnplus-remote`, shell `/usr/sbin/nologin`).
-   - Locks the central SSH public key in `/var/lib/skywarnplus-remote/.ssh/authorized_keys` with `command="/usr/libexec/skywarnplus-remote/agent",restrict` (no shell, no port/agent/X11 forwarding, no PTY).
+   - Creates unprivileged system user `skywarn` (`/var/lib/skywarnplus-remote`, shell `/bin/sh`). The account needs a real shell because `sshd` runs the forced command through it; do not change it to `/usr/sbin/nologin`.
+   - Locks the central SSH public key in `/var/lib/skywarnplus-remote/.ssh/authorized_keys` with `command="/usr/libexec/skywarnplus-remote/agent",restrict`. These per-key options (not an account-wide shell restriction) confine the central host to the agent: no interactive shell, no port/agent/X11 forwarding, no PTY.
+   - Keeps `/var/lib/skywarnplus-remote` owned by `root` (`0755`) so the agent account cannot swap its entries for symlinks that root-run tools would follow. Only the asset directories `alerts`, `tail`, `tones`, and `id` are owned by `skywarn`; `.ssh` is `root:skywarn` `0750` and `authorized_keys` is `root:skywarn` `0640`, so the agent can read but not change its own authorized keys. Upgrades from earlier releases migrate this layout and replace any symlink found in those locations.
    - Grants `skywarn` a single root-owned `sudoers` rule (`NOPASSWD` as `asterisk`) to `/usr/libexec/skywarnplus-remote/asterisk-ctl`, which accepts only validated `rpt` commands (`localnodes`, `show`, `localplay`, `playback`, `stop`) and verified asset installs into directories permitted in `/etc/skywarnplus-remote/agent.conf`.
 
 ---
@@ -98,7 +99,7 @@ asterisk:
       gps_controlled: true
 ```
 
-> **Central VM without Asterisk:** When *every* node in `asterisk.nodes` specifies a `host:`, `skywarnplus-ng` does not require `/usr/sbin/asterisk` on the central machine.
+> **Central VM without local nodes:** The `skywarnplus-ng` package depends on `asl3-asterisk`, so installing it from the package still installs Asterisk on the central machine. When *every* node in `asterisk.nodes` specifies a `host:`, no local node or `rpt.conf` configuration is required, and `skywarnplus-ng` does not require `/usr/sbin/asterisk` to be running locally.
 
 ### 4. Verify connectivity and test audio
 
@@ -188,7 +189,7 @@ asterisk:
     rpt_id: "RPTID.ulaw"
     id_alerts: ["Tornado Warning"]
     targets:
-      uno: "/var/lib/skywarnplus-remote/id/RPTID.ulaw"
+      uno: "/var/lib/skywarnplus-remote/id"   # directory; rpt_id is appended
 ```
 
 On the remote ASL3 host, point `rpt.conf` at the corresponding paths under `/var/lib/skywarnplus-remote/`:
@@ -205,7 +206,9 @@ By default, `skywarnplus-ng-remote` permits asset writes only under:
 - `tone_dir = /var/lib/skywarnplus-remote/tones`
 - `id_dir = /var/lib/skywarnplus-remote/id`
 
-If your remote `rpt.conf` expects files directly inside an `asterisk`-owned directory (for example `/var/lib/asterisk/sounds/custom`), edit `/etc/skywarnplus-remote/agent.conf` **as root** (`0644`, `root:root`) on the remote host to allow that directory. Both `agent` and `asterisk-ctl` verify that `/etc/skywarnplus-remote/agent.conf` is root-owned and not group/world-writable before trusting custom paths.
+If your remote `rpt.conf` expects files directly inside an `asterisk`-owned directory (for example `/var/lib/asterisk/sounds/custom`), edit `/etc/skywarnplus-remote/agent.conf` **as root** (`0644`, `root:root`) on the remote host to allow that directory. `asterisk-ctl`, which performs installs as `asterisk`, trusts custom paths only when `/etc/skywarnplus-remote/agent.conf` is root-owned and not group/world-writable. The `agent` reads the same file without those checks and uses its directory settings only for writes the `skywarn` user could already perform directly.
+
+When you change `tail_dir`, `tone_dir`, or `id_dir`, also update the matching central target (`alerts.tail_message_targets`, `asterisk.courtesy_tones.targets`, or `asterisk.id_change.targets` for that host) so the destination stays inside the permitted directory; otherwise the remote host rejects the upload.
 
 ---
 

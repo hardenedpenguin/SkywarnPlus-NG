@@ -179,6 +179,11 @@ def get_nested_value(config_data: dict[str, Any], path: str) -> Any:
     return current
 
 
+def local_nodes(nodes: list[Any]) -> list[Any]:
+    """Return raw node entries that are hosted on this machine (no ``host`` set)."""
+    return [n for n in nodes if not (isinstance(n, dict) and n.get("host"))]
+
+
 def play_audio_feedback(
     audio_file: str,
     nodes: list[Any],
@@ -422,6 +427,15 @@ def handle_hosts_command(args: list[str]) -> int:
         print("Expected one of: pubkey, list, test")
         return 1
 
+    if subcmd == "pubkey" and os.geteuid() == 0:
+        print(
+            "Refusing to run 'hosts pubkey' as root: the SSH key must be owned by the "
+            "service user.",
+            file=sys.stderr,
+        )
+        print("Run instead: sudo -u asterisk skycontrol hosts pubkey", file=sys.stderr)
+        return 1
+
     try:
         app_config = _load_app_config_for_hosts()
     except Exception as e:
@@ -587,10 +601,13 @@ def main() -> None:
             else:  # changeid
                 is_wx = handle_changeid(config_data, value)
 
-            # Play audio feedback
-            nodes = config_data.get("asterisk", {}).get("nodes", [])
+            # The forced mode only changes local files, so confirm only on local nodes.
+            nodes = local_nodes(config_data.get("asterisk", {}).get("nodes", []))
             audio_file = cmd_info["true_file"] if is_wx else cmd_info["false_file"]
-            play_audio_feedback(audio_file, nodes, sounds_path, config_data=config_data)
+            if nodes:
+                play_audio_feedback(audio_file, nodes, sounds_path, config_data=config_data)
+            else:
+                print("No local nodes configured; skipping confirmation audio.")
 
         except Exception as e:
             logger.error(f"Error executing {command}: {e}")

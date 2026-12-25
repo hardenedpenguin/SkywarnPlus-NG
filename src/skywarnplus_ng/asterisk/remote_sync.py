@@ -89,6 +89,14 @@ def filter_alerts_for_host(
     return [alert for alert in alerts if set(alert.county_codes) & allowed]
 
 
+def _render_tail(
+    tail_mgr: TailMessageManager, alerts: list[WeatherAlert], out_file: Path
+) -> tuple[bool, bool]:
+    """Build a tail file; returns ``(ok, complete)`` read on the building thread."""
+    ok = tail_mgr.build_tail_message(alerts, out_file)
+    return bool(ok), bool(tail_mgr.last_render_complete)
+
+
 def _remote_dir_join(remote_dir: Path, filename: str) -> str:
     """Join ``filename`` onto ``remote_dir`` (or pass bare ``filename`` when ``remote_dir`` is '.')."""
     raw = str(remote_dir).strip()
@@ -111,9 +119,21 @@ class RemoteAssetSyncer:
         self.asterisk_manager = asterisk_manager
         self.mobile_county_service = mobile_county_service
         self.tail_message_manager = tail_message_manager
-        self._ct_modes: dict[str, tuple[str, Path, tuple[tuple[str, str, str], ...]]] = {}
-        self._id_modes: dict[str, tuple[str, Path, str, str, str]] = {}
+        # Mode records start with the host client's asset-state generation, so a replaced
+        # client (changed host config) or a reset remote state never matches an old record.
+        self._ct_modes: dict[
+            str, tuple[int | None, str, Path, tuple[tuple[str, str, str], ...]]
+        ] = {}
+        self._id_modes: dict[str, tuple[int | None, str, Path, str, str, str]] = {}
         self._tail_cache: dict[str, Path] = {}
+
+    def _client_generation(self, host_name: str) -> int | None:
+        """Asset-state generation of ``host_name``'s client, or ``None`` if unavailable."""
+        try:
+            client = self.asterisk_manager.get_remote_client(host_name)
+        except RemoteHostError:
+            return None
+        return client.asset_state_generation()
 
     def _cache_dir(self) -> Path:
         path = Path(self.config.data_dir) / "remote-tail-cache"
@@ -208,12 +228,23 @@ class RemoteAssetSyncer:
                 render_tasks[sig] = (included, out_file)
             host_plan.append((host_name, remote_dest, sig))
 
+        incomplete: list[Path] = []
         for sig, (included_alerts, out_file) in render_tasks.items():
-            ok = await asyncio.to_thread(tail_mgr.build_tail_message, included_alerts, out_file)
-            if ok and out_file.is_file():
+            ok, complete = await asyncio.to_thread(
+                _render_tail, tail_mgr, included_alerts, out_file
+            )
+            if not ok or not out_file.is_file():
+                continue
+            rendered_by_sig[sig] = out_file
+            if complete:
                 self._tail_cache[sig] = out_file
-                rendered_by_sig[sig] = out_file
                 self._prune_tail_cache(keep=set(rendered_by_sig.keys()))
+            else:
+                # Push what was rendered, but render again next poll so TTS can recover.
+                logger.warning(
+                    "Remote tail message is missing alert audio; it will be rebuilt next poll"
+                )
+                incomplete.append(out_file)
 
         push_coros = []
         for host_name, remote_dest, plan_sig in host_plan:
@@ -225,6 +256,8 @@ class RemoteAssetSyncer:
                 )
         if push_coros:
             await asyncio.gather(*push_coros)
+        for path in incomplete:
+            path.unlink(missing_ok=True)
 
     def _prune_tail_cache(self, keep: set[str]) -> None:
         for sig in [s for s in self._tail_cache if s not in keep]:
@@ -254,7 +287,8 @@ class RemoteAssetSyncer:
                     current_alerts, host_name, self.config, self.mobile_county_service
                 )
                 mode = "wx" if alerts_match_patterns(host_alerts, ct_cfg.ct_alerts) else "normal"
-            state_sig = (mode, remote_dir, tones_fingerprint)
+            generation = self._client_generation(host_name)
+            state_sig = (generation, mode, remote_dir, tones_fingerprint)
             if force_mode is None and self._ct_modes.get(host_name) == state_sig:
                 continue
             coros.append(
@@ -270,12 +304,14 @@ class RemoteAssetSyncer:
         host_name: str,
         remote_dir: Path,
         mode: str,
-        state_sig: tuple[str, Path, tuple[tuple[str, str, str], ...]],
+        state_sig: tuple[int | None, str, Path, tuple[tuple[str, str, str], ...]],
         *,
         force: bool,
     ) -> None:
         ct_cfg = self.config.asterisk.courtesy_tones
         mode_key = "Normal" if mode == "normal" else "WX"
+        # A partial transition leaves the remote tones in an unknown mixed state.
+        self._ct_modes.pop(host_name, None)
         all_ok = True
         for ct_key, tone_settings in ct_cfg.tones.items():
             target_tone = tone_settings.get(mode_key)
@@ -312,7 +348,14 @@ class RemoteAssetSyncer:
                     current_alerts, host_name, self.config, self.mobile_county_service
                 )
                 mode = "WX" if alerts_match_patterns(host_alerts, id_cfg.id_alerts) else "NORMAL"
-            state_sig = (mode, remote_dir, id_cfg.normal_id, id_cfg.wx_id, id_cfg.rpt_id)
+            state_sig = (
+                self._client_generation(host_name),
+                mode,
+                remote_dir,
+                id_cfg.normal_id,
+                id_cfg.wx_id,
+                id_cfg.rpt_id,
+            )
             if force_mode is None and self._id_modes.get(host_name) == state_sig:
                 continue
             coros.append(
@@ -328,10 +371,12 @@ class RemoteAssetSyncer:
         host_name: str,
         remote_dir: Path,
         mode: str,
-        state_sig: tuple[str, Path, str, str, str],
+        state_sig: tuple[int | None, str, Path, str, str, str],
         *,
         force: bool,
     ) -> None:
+        # The install can complete even when its reply is lost; the old mode is no longer known.
+        self._id_modes.pop(host_name, None)
         id_cfg = self.config.asterisk.id_change
         source_name = id_cfg.wx_id if mode == "WX" else id_cfg.normal_id
         source_file = Path(id_cfg.id_dir) / source_name

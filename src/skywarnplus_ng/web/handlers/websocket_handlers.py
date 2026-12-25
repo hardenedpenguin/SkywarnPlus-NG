@@ -110,6 +110,12 @@ class WebsocketHandlersMixin:
                 payload["asterisk_nodes"] = self._serialize_asterisk_nodes(
                     payload.get("asterisk_nodes", [])
                 )
+            build_nodes_meta = getattr(self, "_build_nodes_meta", None)
+            if callable(build_nodes_meta):
+                try:
+                    payload["nodes_meta"] = build_nodes_meta()
+                except Exception as e:
+                    logger.debug("Could not build per-node status for WebSocket: %s", e)
 
         # Helper function to serialize datetime and path-like objects
         def json_serializer(obj):

@@ -5,11 +5,15 @@ Remote ASL3 host & per-node test API handlers mixin.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import os
 import struct
+import tempfile
+import threading
 import wave
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 _REPO_SOUNDS_DIR = Path(__file__).resolve().parents[4] / "SOUNDS"
 _PKG_SOUNDS_DIR = Path("/usr/share/skywarnplus-ng/SOUNDS")
+_SSH_KEYPAIR_LOCK = threading.Lock()
 
 
 def format_authorize_command(public_key_line: str) -> str:
@@ -50,7 +55,6 @@ def prepare_test_chime_wav(config: AppConfig) -> Path:
     except OSError:
         pass
 
-    out_path = temp_dir / "swp_test_boop_8k.wav"
     candidates = [
         Path(config.audio.sounds_path) / "Boop.wav",
         _PKG_SOUNDS_DIR / "Boop.wav",
@@ -59,20 +63,26 @@ def prepare_test_chime_wav(config: AppConfig) -> Path:
     src_path = next((p for p in candidates if p.is_file()), None)
 
     if src_path is not None:
-        try:
-            if out_path.is_file() and out_path.stat().st_mtime >= src_path.stat().st_mtime:
-                return out_path
-        except OSError:
-            pass
-        seg = AudioSegment.from_wav(str(src_path)).set_channels(1).set_frame_rate(8000)
-        seg.export(str(out_path), format="wav")
-        try:
-            os.chmod(out_path, 0o644)
-        except OSError:
-            pass
+        src_resolved = src_path.resolve()
+        st = src_resolved.stat()
+        identity = f"{src_resolved}\0{st.st_mtime_ns}\0{st.st_size}"
+        digest = hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+        out_path = temp_dir / f"swp_test_boop_8k_{digest}.wav"
+        if out_path.is_file():
+            return out_path
+
+        def _export(tmp: Path) -> None:
+            seg = AudioSegment.from_wav(str(src_resolved)).set_channels(1).set_frame_rate(8000)
+            seg.export(str(tmp), format="wav")
+
+        _write_atomically(out_path, _export)
         return out_path
 
-    if not out_path.is_file():
+    out_path = temp_dir / "swp_test_boop_8k_synth.wav"
+    if out_path.is_file():
+        return out_path
+
+    def _synthesize(tmp: Path) -> None:
         sample_rate = 8000
         duration_s = 0.18
         num_samples = int(sample_rate * duration_s)
@@ -80,16 +90,39 @@ def prepare_test_chime_wav(config: AppConfig) -> Path:
         for i in range(num_samples):
             sample = int(12000.0 * math.sin(2.0 * math.pi * 880.0 * (i / sample_rate)))
             frames.extend(struct.pack("<h", sample))
-        with wave.open(str(out_path), "wb") as wf:
+        with wave.open(str(tmp), "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
             wf.setframerate(sample_rate)
             wf.writeframes(bytes(frames))
+
+    _write_atomically(out_path, _synthesize)
+    return out_path
+
+
+def _write_atomically(out_path: Path, writer: Callable[[Path], None]) -> None:
+    """Run ``writer`` on a unique temp file beside ``out_path``, then publish it atomically."""
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{out_path.stem}.", suffix=".tmp.wav", dir=out_path.parent
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        writer(tmp_path)
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, out_path)
+    except BaseException:
         try:
-            os.chmod(out_path, 0o644)
+            tmp_path.unlink()
         except OSError:
             pass
-    return out_path
+        raise
+
+
+def _ensure_ssh_keypair_serialized(data_dir: Path) -> tuple[Path, str]:
+    """Call ``ensure_ssh_keypair`` so concurrent first-use requests cannot race key creation."""
+    with _SSH_KEYPAIR_LOCK:
+        return ensure_ssh_keypair(data_dir)
 
 
 class HostsApiMixin:
@@ -98,16 +131,19 @@ class HostsApiMixin:
     app: SkywarnPlusApplication
     config: AppConfig
 
-    def _get_or_build_asterisk_manager(self, *, validate_local: bool = True) -> AsteriskManager:
+    def _get_or_build_asterisk_manager(
+        self, config: AppConfig | None = None, *, validate_local: bool = True
+    ) -> AsteriskManager:
+        cfg = self.config if config is None else config
         app_mgr = getattr(self.app, "asterisk_manager", None) if self.app else None
         if isinstance(app_mgr, AsteriskManager):
-            app_mgr.config = self.config.asterisk
-            app_mgr.set_hosts(self.config.hosts, data_dir=self.config.data_dir)
+            app_mgr.config = cfg.asterisk
+            app_mgr.set_hosts(cfg.hosts, data_dir=cfg.data_dir)
             return app_mgr
         return AsteriskManager(
-            self.config.asterisk,
-            hosts=self.config.hosts,
-            data_dir=self.config.data_dir,
+            cfg.asterisk,
+            hosts=cfg.hosts,
+            data_dir=cfg.data_dir,
             validate_local=validate_local,
         )
 
@@ -116,7 +152,7 @@ class HostsApiMixin:
         del request
         try:
             priv_path, public_line = await asyncio.to_thread(
-                ensure_ssh_keypair, self.config.data_dir
+                _ensure_ssh_keypair_serialized, self.config.data_dir
             )
             return web.json_response(
                 {
@@ -168,19 +204,31 @@ class HostsApiMixin:
                 status=400,
             )
 
-        configured_nodes = self.config.asterisk.get_nodes_list()
-        if node_num not in configured_nodes:
+        def _unconfigured(cfg: AppConfig) -> Response | None:
+            if node_num in cfg.asterisk.get_nodes_list():
+                return None
             return web.json_response(
                 {"ok": False, "error": f"Node {node_num} is not configured in asterisk.nodes"},
                 status=404,
             )
 
-        host_name = self.config.asterisk.get_host_for_node(node_num)
-        playback_mode = self.config.asterisk.get_playback_mode_for_node(node_num)
+        config = self.config
+        if (not_found := _unconfigured(config)) is not None:
+            return not_found
+        host_name = config.asterisk.get_host_for_node(node_num)
+        playback_mode = config.asterisk.get_playback_mode_for_node(node_num)
 
         try:
-            chime_path = await asyncio.to_thread(prepare_test_chime_wav, self.config)
-            manager = self._get_or_build_asterisk_manager()
+            chime_path = await asyncio.to_thread(prepare_test_chime_wav, config)
+            if self.config is not config:
+                # A save landed while the chime was prepared; route with (and report) the
+                # configuration the manager will actually use.
+                config = self.config
+                if (not_found := _unconfigured(config)) is not None:
+                    return not_found
+                host_name = config.asterisk.get_host_for_node(node_num)
+                playback_mode = config.asterisk.get_playback_mode_for_node(node_num)
+            manager = self._get_or_build_asterisk_manager(config)
             played = await manager.play_audio_on_node(node_num, chime_path)
             return web.json_response(
                 {

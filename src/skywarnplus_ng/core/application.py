@@ -706,6 +706,15 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
             signal.signal(signal.SIGINT, signal_handler)
             signal.signal(signal.SIGTERM, signal_handler)
 
+    async def _sync_remote_assets(self, current_alerts: list[WeatherAlert]) -> None:
+        """Push per-host tail messages, courtesy tones, and IDs when Asterisk is enabled."""
+        if not self.remote_asset_syncer or not self.config.asterisk.enabled:
+            return
+        try:
+            await self.remote_asset_syncer.sync_all(current_alerts)
+        except Exception as e:
+            logger.error(f"Error syncing remote host assets: {e}")
+
     async def _poll_cycle(self) -> None:
         """Execute one polling cycle."""
         logger.debug("Starting poll cycle")
@@ -722,6 +731,8 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
 
             if not county_codes:
                 logger.warning("No enabled counties configured or no nodes monitoring any counties")
+                # No monitored area means no alerts apply; clear WX assets on remote hosts.
+                await self._sync_remote_assets([])
                 # Geo hazards are position-based and do not depend on NWS counties.
                 await self._run_geo_hazard_feeds()
                 return
@@ -786,11 +797,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                     logger.error(f"Error updating ID: {e}")
 
             # Push per-host tail messages, courtesy tones, and IDs to remote ASL3 hosts
-            if self.remote_asset_syncer:
-                try:
-                    await self.remote_asset_syncer.sync_all(current_alerts)
-                except Exception as e:
-                    logger.error(f"Error syncing remote host assets: {e}")
+            await self._sync_remote_assets(current_alerts)
 
             # Process enhanced AlertScript mappings
             if self.alertscript_manager:
@@ -2246,6 +2253,9 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
         if self.tail_message_manager:
             self.tail_message_manager.alert_config = config.alerts
             self.tail_message_manager.filtering_config = config.filtering
+            self.tail_message_manager.with_county_names = config.alerts.tail_message_counties
+            self.tail_message_manager.suffix_file = config.alerts.tail_message_suffix
+            self.tail_message_manager.audio_delay_ms = config.asterisk.audio_delay
             try:
                 self.tail_message_manager.sync_audio_config(config.audio)
             except Exception as exc:

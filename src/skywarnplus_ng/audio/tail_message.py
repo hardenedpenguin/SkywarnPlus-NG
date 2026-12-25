@@ -10,6 +10,7 @@ import fnmatch
 import logging
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from ..core.config import AlertConfig, AudioConfig, FilteringConfig
@@ -57,9 +58,20 @@ class TailMessageManager:
         self.with_county_names = with_county_names
         self.suffix_file = suffix_file
         self.tts_engine = AudioManager._create_tts_engine(audio_config.tts)
+        self._render_state = threading.local()
 
         # Ensure output directory exists
         self.tail_message_path.parent.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def last_render_complete(self) -> bool:
+        """
+        Whether this thread's last :meth:`build_tail_message` included every eligible alert.
+
+        False after a failed build or when an alert's speech could not be synthesized (the
+        file is still written without it). Read it from the thread that ran the build.
+        """
+        return bool(getattr(self._render_state, "complete", False))
 
     def sync_audio_config(self, audio_config: AudioConfig) -> None:
         """Apply updated audio/TTS settings without recreating the manager."""
@@ -209,8 +221,10 @@ class TailMessageManager:
             output_path: Optional override destination path (defaults to ``tail_message_path``)
 
         Returns:
-            True if tail message was built successfully
+            True if tail message was built successfully (see :attr:`last_render_complete`
+            for whether every alert made it into the audio)
         """
+        self._render_state.complete = False
         target_path = output_path if output_path is not None else self.tail_message_path
         if not self.alert_config.tail_message:
             logger.debug("Tail messages disabled, removing tail message file")
@@ -218,7 +232,10 @@ class TailMessageManager:
                 self._remove_tail_message()
             else:
                 target_path.unlink(missing_ok=True)
+            self._render_state.complete = True
             return True
+
+        missing_alerts = 0
 
         try:
             # Filter alerts that should be included
@@ -268,12 +285,15 @@ class TailMessageManager:
                                 # Add small silence between alerts
                                 combined_sound += AudioSegment.silent(duration=200)
                             else:
+                                missing_alerts += 1
                                 logger.warning(
                                     f"Failed to load generated audio for alert: {alert.event}"
                                 )
                         else:
+                            missing_alerts += 1
                             logger.warning(f"Failed to generate audio for alert: {alert.event}")
                     except Exception as e:
+                        missing_alerts += 1
                         logger.error(f"Error generating audio for alert {alert.event}: {e}")
                         continue
                     finally:
@@ -306,6 +326,7 @@ class TailMessageManager:
             logger.info(f"Writing tail message to {target_path}")
             combined_sound.export(str(target_path), format="wav")
 
+            self._render_state.complete = missing_alerts == 0
             return True
 
         except Exception as e:
