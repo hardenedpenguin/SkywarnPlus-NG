@@ -46,6 +46,12 @@ def register_dashboard_routes(app: web.Application, dashboard: Any) -> None:
 
     app.router.add_get("/api/config", dashboard.api_config_get_handler)
     app.router.add_post("/api/config", dashboard.api_config_update_handler)
+    app.router.add_get("/api/hosts/ssh-key", dashboard.api_hosts_ssh_key_handler)
+    app.router.add_post("/api/hosts/{name}/test", dashboard.api_hosts_test_handler)
+    app.router.add_post(
+        "/api/nodes/{node}/test-audio",
+        dashboard.api_nodes_test_audio_handler,
+    )
     app.router.add_get("/api/tts/voices", dashboard.api_tts_voices_handler)
     app.router.add_post("/api/tts/voices/install", dashboard.api_tts_voice_install_handler)
     app.router.add_post("/api/config/reset", dashboard.api_config_reset_handler)

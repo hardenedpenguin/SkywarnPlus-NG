@@ -1,0 +1,4 @@
+# Let the skywarnplus-ng-remote agent (user skywarn) run the argument-validating Asterisk
+# wrapper as the asterisk user. The wrapper only accepts fixed app_rpt commands.
+Defaults!/usr/libexec/skywarnplus-remote/asterisk-ctl !requiretty
+skywarn ALL=(asterisk) NOPASSWD: /usr/libexec/skywarnplus-remote/asterisk-ctl

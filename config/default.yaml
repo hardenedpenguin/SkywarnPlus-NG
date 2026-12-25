@@ -40,6 +40,9 @@ asterisk:
   #     counties: ["TXC201", "TXC167"]  # This node only monitors Galveston and Harris counties
   #   - number: 546052
   #     counties: null  # Or omit 'counties' entirely - this node monitors ALL enabled counties
+  #   - number: 546054
+  #     host: uno                        # Node on a remote ASL3 machine (see 'hosts' below)
+  #     playback_mode: "local"           # Optional per-node override of playback_mode
   
   audio_delay: 0  # Delay in milliseconds before playing audio
   playback_mode: "local"  # Playback mode: "local" (default) or "global" for rpt playback
@@ -48,6 +51,7 @@ asterisk:
     tone_dir: "SOUNDS/TONES"  # Directory where tone files are stored
     tones: {}  # Configure CT mappings: {"ct1": {"Normal": "Boop.ulaw", "WX": "Stardust.ulaw"}}
     ct_alerts: []  # Alert events that trigger WX mode (e.g., ["Tornado Warning", "Severe Thunderstorm Warning"])
+    targets: {}  # Optional remote host -> remote tone directory map (e.g., {"uno": "/var/lib/skywarnplus-remote/tones"})
   id_change:
     enabled: false  # Enable automatic ID changing
     id_dir: "SOUNDS/ID"  # Directory where ID files are stored
@@ -55,6 +59,25 @@ asterisk:
     wx_id: "WXID.ulaw"  # Audio file for WX mode ID
     rpt_id: "RPTID.ulaw"  # Audio file that Asterisk uses as ID
     id_alerts: []  # Alert events that trigger WX mode (e.g., ["Tornado Warning", "Severe Thunderstorm Warning"])
+    targets: {}  # Optional remote host -> remote ID directory map (e.g., {"uno": "/var/lib/skywarnplus-remote/id"})
+
+# Remote ASL3 hosts (optional). Install skywarnplus-ng-remote on each remote node, then run
+#   sudo skywarnplus-remote-authorize '<contents of <data_dir>/ssh/id_ed25519.pub>'
+# The key pair is generated on first use and its public key is logged at startup.
+# Nodes reference a host by name with 'host:'; alert audio is copied over SSH and played
+# with rpt localplay on that machine.
+hosts: {}
+#  uno:
+#    address: "10.10.2.5"
+#    port: 22
+#    user: "skywarn"
+#    ssh_key: null                       # Defaults to <data_dir>/ssh/id_ed25519
+#    strict_host_key_checking: "accept-new"  # Or "yes" to require a known_hosts entry
+#    connect_timeout_seconds: 10
+#    gpsd:                               # Optional per-host gpsd for mobile remote nodes
+#      enabled: false
+#      host: null                        # Defaults to address when unset
+#      port: 2947
 
 # gpsd mobile county monitoring (optional; requires USB GPS and system gpsd package)
 gpsd:
@@ -108,6 +131,7 @@ alerts:
   say_all_clear: true
   tail_message: true
   tail_message_path: null  # Path for tail message file (default: /var/lib/skywarnplus-ng/data/wx-tail.wav)
+  tail_message_targets: {}  # Optional remote host -> remote tail file path (e.g., {"uno": "/var/lib/skywarnplus-remote/tail/wx-tail.wav"})
   tail_message_suffix: null  # Optional suffix audio file to append to tail message
   tail_message_counties: false  # Include county names in tail message
   with_county_names: false

@@ -1,0 +1,24 @@
+"""Fixed filesystem locations shared by the agent and the privileged Asterisk wrapper."""
+
+import re
+
+ALERTS_DIR = "/var/lib/skywarnplus-remote/alerts"
+DEFAULT_TAIL_DIR = "/var/lib/skywarnplus-remote/tail"
+DEFAULT_TONE_DIR = "/var/lib/skywarnplus-remote/tones"
+DEFAULT_ID_DIR = "/var/lib/skywarnplus-remote/id"
+AGENT_PATH = "/usr/libexec/skywarnplus-remote/agent"
+ASTERISK_CTL_PATH = "/usr/libexec/skywarnplus-remote/asterisk-ctl"
+AGENT_CONF_PATH = "/etc/skywarnplus-remote/agent.conf"
+AUTHORIZED_KEYS_PATH = "/var/lib/skywarnplus-remote/.ssh/authorized_keys"
+ASTERISK_BINARY = "/usr/sbin/asterisk"
+SERVICE_USER = "skywarn"
+ASTERISK_USER = "asterisk"
+
+AUDIO_EXTENSIONS = ("wav", "ulaw", "ul", "gsm")
+ASSET_KINDS = ("tail", "tone", "id")
+# Audio file names: no path separators, no leading dot (temporary uploads start with ".").
+ALERT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:wav|ulaw|ul|gsm)$")
+ALERT_STEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+STAGED_ASSET_RE = re.compile(r"^\.asset-[A-Za-z0-9._-]{1,64}$")
+NODE_RE = re.compile(r"^[1-9][0-9]{0,8}$")
+PLAYBACK_MODES = ("local", "global")

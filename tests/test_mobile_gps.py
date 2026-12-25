@@ -309,3 +309,143 @@ async def test_gps_only_uses_static_when_no_fix():
     assert service.is_gps_active()
     assert service.get_status()["position_source"] == "static"
     assert service.get_fetch_counties() == ["TXZ237"]
+
+
+@pytest.mark.asyncio
+async def test_per_host_gpsd_independent_hysteresis_and_staleness():
+    from skywarnplus_ng.core.config import RemoteGpsdConfig, RemoteHostConfig
+
+    config = AppConfig(
+        counties=[CountyConfig(code="TXC039", name="Brazoria County", enabled=True)],
+        hosts={
+            "crazytrain": RemoteHostConfig(
+                address="10.44.0.10",
+                gpsd=RemoteGpsdConfig(enabled=True, hysteresis_polls=2, stale_seconds=900),
+            ),
+        },
+        asterisk={
+            "enabled": True,
+            "nodes": [
+                NodeConfig(number=546051, counties=["TXC039"], gps_controlled=True),
+                NodeConfig(
+                    number=546055,
+                    host="crazytrain",
+                    counties=["TXC039"],
+                    gps_controlled=True,
+                ),
+            ],
+        },
+        gpsd=GpsdConfig(enabled=True, host="127.0.0.1", hysteresis_polls=1, stale_seconds=900),
+    )
+
+    async def fake_poll(host: str, port: int, timeout: float = 5.0):
+        del port, timeout
+        if host == "127.0.0.1":
+            return _fix(latitude=29.76, longitude=-95.37)
+        if host == "10.44.0.10":
+            return _fix(latitude=30.27, longitude=-97.74)
+        return None
+
+    async def fake_resolve(lat: float, lon: float):
+        if abs(lat - 29.76) < 0.1:
+            return ("TXZ213", "Inland Harris")
+        if abs(lat - 30.27) < 0.1:
+            return ("TXZ192", "Travis")
+        return ("TXZ237", "Coastal Brazoria")
+
+    nws = AsyncMock()
+    nws.resolve_forecast_zone_from_coordinates = AsyncMock(side_effect=fake_resolve)
+    service = MobileCountyService(config, nws)
+
+    # Poll 1: initial lock is immediate on both sources (local -> TXZ213, crazytrain -> TXZ192)
+    with patch("skywarnplus_ng.location.mobile_counties.poll_gpsd_fix", side_effect=fake_poll):
+        await service.refresh()
+        assert service.get_effective_counties_for_node(546051) == {"TXZ213"}
+        assert service.get_effective_counties_for_node(546055) == {"TXZ192"}
+
+    # Poll 2: both vehicles cross into new zone (29.05 -> TXZ237).
+    # local has hysteresis_polls=1 -> switches immediately to TXZ237!
+    # crazytrain has hysteresis_polls=2 -> stays on TXZ192 on poll 2, then switches on poll 3!
+    async def fake_poll_moved(host: str, port: int, timeout: float = 5.0):
+        del host, port, timeout
+        return _fix(latitude=29.05, longitude=-95.45)
+
+    with patch(
+        "skywarnplus_ng.location.mobile_counties.poll_gpsd_fix", side_effect=fake_poll_moved
+    ):
+        await service.refresh()
+        assert service.get_effective_counties_for_node(546051) == {"TXZ237"}
+        assert service.get_effective_counties_for_node(546055) == {"TXZ192"}
+
+        await service.refresh()
+        assert service.get_effective_counties_for_node(546051) == {"TXZ237"}
+        assert service.get_effective_counties_for_node(546055) == {"TXZ237"}
+        assert service.get_effective_counties_for_host("crazytrain") == {"TXZ237"}
+        assert set(service.get_fetch_counties()) == {"TXZ237"}
+        assert service.get_nodes_for_counties(["TXZ237"]) == [546051, 546055]
+
+    # Poll 4: crazytrain GPS goes stale while local stays fresh -> only crazytrain reverts!
+    stale_time = datetime.now(UTC) - timedelta(seconds=1500)
+
+    async def fake_poll_stale_remote(host: str, port: int, timeout: float = 5.0):
+        del port, timeout
+        if host == "127.0.0.1":
+            return _fix(latitude=29.76, longitude=-95.37)
+        return _fix(latitude=30.27, longitude=-97.74, fix_time=stale_time)
+
+    with patch(
+        "skywarnplus_ng.location.mobile_counties.poll_gpsd_fix",
+        side_effect=fake_poll_stale_remote,
+    ):
+        await service.refresh()
+
+    assert service.get_effective_counties_for_node(546051) == {"TXZ213"}
+    assert service.get_effective_counties_for_node(546055) == {"TXC039"}
+    status = service.get_status()
+    assert status["sources"]["__local__"]["active"] is True
+    assert status["sources"]["host:crazytrain"]["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_remote_host_static_lat_lon_and_fallback_to_local_gps():
+    from skywarnplus_ng.core.config import RemoteGpsdConfig, RemoteHostConfig
+
+    config = AppConfig(
+        counties=[CountyConfig(code="TXC039", name="Brazoria County", enabled=True)],
+        hosts={
+            "uno": RemoteHostConfig(
+                address="10.44.0.2",
+                gpsd=RemoteGpsdConfig(enabled=False, static_lat=29.05, static_lon=-95.45),
+            ),
+            "relay": RemoteHostConfig(address="10.44.0.3"),
+        },
+        asterisk={
+            "enabled": True,
+            "nodes": [
+                NodeConfig(number=546054, host="uno", gps_controlled=True, gps_only=True),
+                NodeConfig(number=546056, host="relay", gps_controlled=True),
+            ],
+        },
+        gpsd=GpsdConfig(enabled=False),
+        geo_hazard_position=GeoHazardPositionConfig(
+            use_gps_position=False,
+            static_lat=29.76,
+            static_lon=-95.37,
+        ),
+    )
+
+    async def fake_resolve(lat: float, lon: float):
+        del lon
+        return ("TXZ237", "Coastal Brazoria") if lat < 29.5 else ("TXZ213", "Inland Harris")
+
+    nws = AsyncMock()
+    nws.resolve_forecast_zone_from_coordinates = AsyncMock(side_effect=fake_resolve)
+    service = MobileCountyService(config, nws)
+
+    await service.refresh()
+
+    # uno uses its own static coordinates; relay has no host gpsd so it inherits __local__
+    assert service.get_effective_counties_for_node(546054) == {"TXZ237"}
+    assert service.get_effective_counties_for_node(546056) == {"TXZ213"}
+    assert service.get_node_gps_status(546054)["source"] == "host:uno"
+    assert service.get_node_gps_status(546056)["source"] == "__local__"

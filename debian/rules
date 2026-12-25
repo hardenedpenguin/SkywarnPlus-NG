@@ -3,6 +3,8 @@
 export DH_VERBOSE = 1
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
+include /usr/share/dpkg/pkg-info.mk
+
 %:
 	dh $@
 
@@ -15,6 +17,7 @@ override_dh_auto_build:
 
 override_dh_auto_install:
 	./scripts/debian/stage-install.sh "$(CURDIR)/debian/.venv-staging" "$(CURDIR)/debian/skywarnplus-ng"
+	./scripts/debian/stage-remote.sh "$(CURDIR)/debian/skywarnplus-ng-remote" "$(DEB_VERSION)"
 
 override_dh_auto_test:
 

@@ -62,6 +62,7 @@ dist/debs/
 debian/.debhelper/
 debian/.venv-staging/
 debian/skywarnplus-ng/
+debian/skywarnplus-ng-remote/
 debian/debhelper-build-stamp
 debian/files
 debian/*.debhelper*

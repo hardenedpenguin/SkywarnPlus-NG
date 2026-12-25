@@ -68,6 +68,8 @@ skycontrol = "skywarnplus_ng.cli.skycontrol:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+# skywarnplus_remote ships separately in the skywarnplus-ng-remote Debian package.
+include = ["skywarnplus_ng*"]
 
 [tool.setuptools]
 include-package-data = true
@@ -109,7 +111,7 @@ python_version = "3.13"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
-files = ["src/skywarnplus_ng"]
+files = ["src/skywarnplus_ng", "src/skywarnplus_remote"]
 
 # Modules with pre-existing type errors. CI type-checks everything else; remove a module
 # from this list once it passes `mypy` cleanly so it stays checked.

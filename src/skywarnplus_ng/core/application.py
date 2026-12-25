@@ -15,6 +15,7 @@ from ..api.nws_client import NWSClient, NWSClientError
 from ..asterisk.courtesy_tone import CourtesyToneManager
 from ..asterisk.id_change import IDChangeManager
 from ..asterisk.manager import AsteriskError, AsteriskManager
+from ..asterisk.remote_sync import RemoteAssetSyncer
 from ..audio.manager import AudioManager, AudioManagerError
 from ..audio.tail_message import TailMessageManager
 from ..audio.tts_engine import TTSEngineError
@@ -99,6 +100,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
         self.asterisk_manager: AsteriskManager | None = None
         self.courtesy_tone_manager: CourtesyToneManager | None = None
         self.id_change_manager: IDChangeManager | None = None
+        self.remote_asset_syncer: RemoteAssetSyncer | None = None
         self.script_manager: ScriptManager | None = None
         self.alertscript_manager: AlertScriptManager | None = None
         self._previous_alert_events: set[str] = set()  # Track previous alert events for transitions
@@ -213,7 +215,11 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
         # Initialize Asterisk manager
         if self.config.asterisk.enabled:
             try:
-                self.asterisk_manager = AsteriskManager(self.config.asterisk)
+                self.asterisk_manager = AsteriskManager(
+                    self.config.asterisk,
+                    hosts=self.config.hosts,
+                    data_dir=self.config.data_dir,
+                )
                 self.asterisk_manager.delivery_observer = self._record_node_delivery
 
                 # Test Asterisk connection
@@ -265,6 +271,14 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                 self.id_change_manager = None
         else:
             logger.info("ID changing disabled in configuration")
+
+        if self.asterisk_manager:
+            self.remote_asset_syncer = RemoteAssetSyncer(
+                config=self.config,
+                asterisk_manager=self.asterisk_manager,
+                mobile_county_service=self.mobile_county_service,
+                tail_message_manager=self.tail_message_manager,
+            )
 
         # Initialize script manager
         if self.config.scripts.enabled:
@@ -770,6 +784,13 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                     await asyncio.to_thread(self.id_change_manager.update_id, current_alerts)
                 except Exception as e:
                     logger.error(f"Error updating ID: {e}")
+
+            # Push per-host tail messages, courtesy tones, and IDs to remote ASL3 hosts
+            if self.remote_asset_syncer:
+                try:
+                    await self.remote_asset_syncer.sync_all(current_alerts)
+                except Exception as e:
+                    logger.error(f"Error syncing remote host assets: {e}")
 
             # Process enhanced AlertScript mappings
             if self.alertscript_manager:
@@ -2211,11 +2232,35 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
             self.audio_manager.reload_tts_engine()
         if self.asterisk_manager:
             self.asterisk_manager.config = config.asterisk
+            self.asterisk_manager.set_hosts(config.hosts, data_dir=config.data_dir)
+        elif config.asterisk.enabled:
+            try:
+                self.asterisk_manager = AsteriskManager(
+                    config.asterisk,
+                    hosts=config.hosts,
+                    data_dir=config.data_dir,
+                )
+                self.asterisk_manager.delivery_observer = self._record_node_delivery
+            except Exception as exc:
+                logger.warning("Failed to initialize Asterisk manager on config reload: %s", exc)
         if self.tail_message_manager:
+            self.tail_message_manager.alert_config = config.alerts
+            self.tail_message_manager.filtering_config = config.filtering
             try:
                 self.tail_message_manager.sync_audio_config(config.audio)
             except Exception as exc:
                 logger.warning("Failed to refresh tail message TTS engine: %s", exc)
+        if getattr(self, "remote_asset_syncer", None) is not None and self.remote_asset_syncer:
+            self.remote_asset_syncer.config = config
+            self.remote_asset_syncer.mobile_county_service = self.mobile_county_service
+            self.remote_asset_syncer.tail_message_manager = self.tail_message_manager
+        elif self.asterisk_manager:
+            self.remote_asset_syncer = RemoteAssetSyncer(
+                config=config,
+                asterisk_manager=self.asterisk_manager,
+                mobile_county_service=self.mobile_county_service,
+                tail_message_manager=self.tail_message_manager,
+            )
         if self.script_manager:
             self.script_manager.config = config.scripts
         if self.web_dashboard:
@@ -2312,6 +2357,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
             "asterisk_available": self.asterisk_manager is not None,
             "asterisk_enabled": self.config.asterisk.enabled,
             "asterisk_nodes": self.config.asterisk.nodes,
+            "hosts": self.asterisk_manager.get_hosts_status() if self.asterisk_manager else {},
             "scripts_available": self.script_manager is not None,
             "scripts_enabled": self.config.scripts.enabled,
             "database_available": self.database_manager is not None,
@@ -2337,6 +2383,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                     "last_all_clear": self.state.get("last_all_clear"),
                     "nws_last_error_at": self.state.get("nws_last_error_at"),
                     "nws_last_error_message": self.state.get("nws_last_error_message"),
+                    "node_delivery": dict(self.state.get("node_delivery") or {}),
                 }
             )
             # Hazard error fields only when that monitor is enabled (dashboard warnings)
@@ -2415,8 +2462,8 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                 logger.error(f"Failed to get performance metrics: {e}")
                 status["performance_metrics"] = {}
 
-        # GPS block only when gpsd is enabled (position-controlled nodes / geo hazards)
-        if self.config.gpsd.enabled and self.mobile_county_service:
+        # GPS block when local gpsd or any remote host gpsd is enabled
+        if self.mobile_county_service and self.mobile_county_service.has_any_gpsd_enabled():
             try:
                 status["gps"] = self.mobile_county_service.get_status()
             except Exception as e:

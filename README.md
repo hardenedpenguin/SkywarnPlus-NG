@@ -167,6 +167,7 @@ The dashboard URL is **`http://<host>/skywarnplus-ng/`** — no port in the path
 | Topic | Guide |
 |-------|--------|
 | Debian / APT install, upgrade, migrate from tarball | **[docs/debian.md](docs/debian.md)** |
+| Remote ASL3 nodes over SSH (`skywarnplus-ng-remote`) | **[docs/remote-nodes.md](docs/remote-nodes.md)** |
 | Push alerts, email, Discord, subscribers | **[docs/](docs/README.md)** |
 | Dashboard HTTP API (status, alerts, config, subscribers) | **[docs/api.md](docs/api.md)** |
 | Earthquakes, wildfires, NHC by position | **[docs/geo-hazards.md](docs/geo-hazards.md)** |
@@ -180,7 +181,7 @@ The dashboard URL is **`http://<host>/skywarnplus-ng/`** — no port in the path
 - Failed NWS voice announcements (TTS, audio, or Asterisk errors) are retried with backoff — up to 5 attempts, only on nodes that missed playback, and held during quiet hours
 - Announcement outcomes on **Alerts** and **Alert History** (played, partial, skipped with reason, retry status) and per-node playback stats under **Health → Announcement Delivery**
 - NWS alerts held during quiet hours (non-Severe/Extreme) are voiced when quiet hours end if still active — toggle with `alerts.quiet_hours.announce_held_on_end`; geo-hazard announcements are not replayed
-- Per-node counties, SkyDescribe DTMF (**841–849** by alert index), AlertScript
+- Per-node counties, **remote ASL3 nodes over SSH** (`skywarnplus-ng-remote` — see [docs/remote-nodes.md](docs/remote-nodes.md)), SkyDescribe DTMF (**841–849** by alert index), AlertScript
 - Web dashboard with live status, health, logs, and configuration (public read-only views; sign in for **Configuration**, **Logs**, **Database**)
 - **PushOver** (global) and **Discord webhooks** (per-subscriber filters) on new alerts — see [docs/notifications-overview.md](docs/notifications-overview.md)
 - Optional **position-based NWS forecast zones** (gpsd and/or static lat/lon; see [above](#position-based-nws-alerts-forecast-zones)) and quiet hours

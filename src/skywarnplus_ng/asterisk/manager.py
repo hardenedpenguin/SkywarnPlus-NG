@@ -11,9 +11,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..core.config import AsteriskConfig
+from ..core.config import AsteriskConfig, NodeConfig, RemoteHostConfig
+from .remote import RemoteHostClient, RemoteHostError, ensure_ssh_keypair, ssh_dir_for
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_DATA_DIR = Path("/var/lib/skywarnplus-ng/data")
 
 # Seconds to wait for ``asterisk -rx "rpt localplay ..."`` to return.
 PLAYBACK_COMMAND_TIMEOUT_SECONDS = 15.0
@@ -73,24 +76,132 @@ def _asterisk_wav_problem(audio_path: Path) -> str | None:
 class AsteriskManager:
     """Manages Asterisk integration for radio repeater control."""
 
-    def __init__(self, config: AsteriskConfig):
+    def __init__(
+        self,
+        config: AsteriskConfig,
+        hosts: dict[str, RemoteHostConfig] | None = None,
+        data_dir: Path | None = None,
+        *,
+        validate_local: bool = True,
+    ):
         """
         Initialize Asterisk manager.
 
         Args:
             config: Asterisk configuration
+            hosts: Remote hosts that nodes may reference with ``host:``
+            data_dir: Application data directory (holds the SSH key for remote hosts)
+            validate_local: Whether to verify local ``/usr/sbin/asterisk`` at init time
         """
         self.config = config
+        self.hosts: dict[str, RemoteHostConfig] = dict(hosts or {})
+        self.data_dir = Path(data_dir) if data_dir is not None else DEFAULT_DATA_DIR
         self.asterisk_path = Path("/usr/sbin/asterisk")
         # Optional callback(attempted_nodes, successful_nodes) after each multi-node playback
         self.delivery_observer: Callable[[list[int], list[int]], None] | None = None
         self._local_nodes_cache: tuple[float, set[int]] | None = None
         self._local_nodes_inflight: asyncio.Future[set[int] | None] | None = None
         self._is_asterisk_user: bool | None = None
-        self._validate_asterisk()
+        self._remote_clients: dict[str, RemoteHostClient] = {}
+        self._default_ssh_key: Path | None = None
+        if validate_local:
+            self._validate_asterisk()
+
+    def set_hosts(
+        self,
+        hosts: dict[str, RemoteHostConfig],
+        *,
+        data_dir: Path | None = None,
+    ) -> None:
+        """Apply a reloaded ``hosts`` section; clients for changed hosts are rebuilt."""
+        current_dir = getattr(self, "data_dir", DEFAULT_DATA_DIR)
+        if data_dir is not None and Path(data_dir) != current_dir:
+            self.data_dir = Path(data_dir)
+            self._default_ssh_key = None
+            self._remote_clients = {}
+        elif not hasattr(self, "data_dir"):
+            self.data_dir = DEFAULT_DATA_DIR
+        self.hosts = dict(hosts or {})
+        clients: dict[str, RemoteHostClient] = getattr(self, "_remote_clients", {})
+        self._remote_clients = {
+            name: client
+            for name, client in clients.items()
+            if self.hosts.get(name) == client.config
+        }
+
+    def _node_config(self, node_number: int) -> NodeConfig | None:
+        get_node_config = getattr(self.config, "get_node_config", None)
+        return get_node_config(node_number) if get_node_config is not None else None
+
+    def _node_host(self, node_number: int) -> str | None:
+        """Remote host name for a node, or ``None`` for a node on this machine."""
+        node_config = self._node_config(node_number)
+        return node_config.host if node_config is not None else None
+
+    def _playback_mode_for(self, node_number: int) -> str:
+        node_config = self._node_config(node_number)
+        mode = node_config.playback_mode if node_config is not None else None
+        mode = mode or getattr(self.config, "playback_mode", "local") or "local"
+        return "global" if str(mode).lower() == "global" else "local"
+
+    def _has_local_nodes(self) -> bool:
+        nodes = self.config.get_nodes_list()
+        return not nodes or any(self._node_host(node) is None for node in nodes)
+
+    def _remote_hosts_in_use(self) -> list[str]:
+        names = {self._node_host(node) for node in self.config.get_nodes_list()}
+        return sorted(name for name in names if name is not None)
+
+    def _get_default_ssh_key(self) -> Path:
+        if self._default_ssh_key is None:
+            private_path, public_line = ensure_ssh_keypair(self.data_dir)
+            logger.info("SSH public key for remote hosts: %s", public_line)
+            self._default_ssh_key = private_path
+        return self._default_ssh_key
+
+    def _remote_client(self, host_name: str) -> RemoteHostClient:
+        """
+        SSH client for a configured remote host.
+
+        Raises:
+            RemoteHostError: The host is not configured or the SSH key cannot be created.
+        """
+        client = self._remote_clients.get(host_name)
+        if client is not None:
+            return client
+        host_config = self.hosts.get(host_name)
+        if host_config is None:
+            raise RemoteHostError(f"Remote host {host_name!r} is not defined under 'hosts'")
+        try:
+            identity = host_config.ssh_key or self._get_default_ssh_key()
+        except (OSError, ValueError) as e:
+            raise RemoteHostError(
+                f"Cannot create SSH key in {ssh_dir_for(self.data_dir)}: {e}"
+            ) from e
+        client = RemoteHostClient(
+            host_name,
+            host_config,
+            ssh_dir_for(self.data_dir),
+            identity_file=identity,
+        )
+        self._remote_clients[host_name] = client
+        return client
+
+    def get_remote_client(self, host_name: str) -> RemoteHostClient:
+        """Public accessor for the cached SSH client of ``host_name``."""
+        return self._remote_client(host_name)
 
     def _validate_asterisk(self) -> None:
-        """Validate that Asterisk is available."""
+        """Validate that Asterisk is available (only required for nodes on this machine)."""
+        if not self._has_local_nodes():
+            if not self.asterisk_path.exists():
+                logger.info(
+                    "Asterisk not found at %s; all nodes are on remote hosts (%s)",
+                    self.asterisk_path,
+                    ", ".join(self._remote_hosts_in_use()),
+                )
+            return
+
         if not self.asterisk_path.exists():
             raise AsteriskError(f"Asterisk not found at {self.asterisk_path}")
 
@@ -200,11 +311,99 @@ class AsteriskManager:
 
     async def test_connection(self) -> bool:
         """
-        Test connection to Asterisk via CLI.
+        Test the local Asterisk CLI (when nodes run here) and every remote host in use.
 
         Returns:
-            True if Asterisk is responding, False otherwise
+            True if every checked Asterisk is responding, False otherwise
         """
+        checks = []
+        if self._has_local_nodes():
+            checks.append(self._test_local_connection())
+        checks.extend(self.test_remote_host(name) for name in self._remote_hosts_in_use())
+        results = await asyncio.gather(*checks)
+        return all(results)
+
+    async def probe_remote_host(self, host_name: str) -> dict[str, Any]:
+        """
+        Ping ``host_name`` and verify its Asterisk hosts the nodes configured for it.
+
+        Returns a structured dictionary suitable for CLI and API diagnostics.
+        """
+        host_cfg = self.hosts.get(host_name)
+        configured_nodes = [
+            node for node in self.config.get_nodes_list() if self._node_host(node) == host_name
+        ]
+        base: dict[str, Any] = {
+            "host": host_name,
+            "address": host_cfg.address if host_cfg is not None else None,
+            "port": host_cfg.port if host_cfg is not None else None,
+            "user": host_cfg.user if host_cfg is not None else None,
+            "configured_nodes": configured_nodes,
+            "ok": False,
+            "reachable": False,
+            "version": None,
+            "local_nodes": None,
+            "missing_nodes": [],
+            "asterisk_error": None,
+            "error": None,
+        }
+        try:
+            client = self._remote_client(host_name)
+            reply = await client.ping()
+        except RemoteHostError as e:
+            base["error"] = str(e)
+            return base
+
+        base["reachable"] = True
+        base["version"] = reply.get("version")
+        raw_nodes = reply.get("local_nodes")
+        local_nodes = (
+            sorted({int(n) for n in raw_nodes if str(n).isdigit()})
+            if isinstance(raw_nodes, list)
+            else None
+        )
+        base["local_nodes"] = local_nodes
+        if reply.get("asterisk_error"):
+            base["asterisk_error"] = str(reply["asterisk_error"])
+            base["error"] = base["asterisk_error"]
+            return base
+        if local_nodes is not None:
+            missing = [n for n in configured_nodes if n not in local_nodes]
+            base["missing_nodes"] = missing
+            if missing:
+                base["error"] = (
+                    f"Node(s) {missing} are not hosted on {host_name} (rpt localnodes: {local_nodes})"
+                )
+                return base
+        base["ok"] = True
+        return base
+
+    async def test_remote_host(self, host_name: str) -> bool:
+        """Ping a remote host's agent and check that its Asterisk answers."""
+        probe = await self.probe_remote_host(host_name)
+        if not probe["reachable"]:
+            logger.warning("Remote host connection test failed: %s", probe["error"])
+            return False
+        if probe["asterisk_error"]:
+            logger.warning(
+                "Remote host %s: agent %s reachable but Asterisk is not: %s",
+                host_name,
+                probe["version"],
+                probe["asterisk_error"],
+            )
+            return False
+        if probe["missing_nodes"]:
+            logger.warning("Remote host %s: %s", host_name, probe["error"])
+            return False
+        logger.info(
+            "Remote host %s connection test successful (agent %s, nodes %s)",
+            host_name,
+            probe["version"],
+            probe["local_nodes"],
+        )
+        return True
+
+    async def _test_local_connection(self) -> bool:
         try:
             return_code, stdout, stderr = await self._run_asterisk_command("core show version")
 
@@ -229,18 +428,27 @@ class AsteriskManager:
         Returns:
             Dictionary with node status information
         """
+        host_name = self._node_host(node_number)
         try:
-            return_code, stdout, stderr = await self._run_asterisk_command(
-                f"rpt show {node_number}"
-            )
+            if host_name is None:
+                return_code, stdout, stderr = await self._run_asterisk_command(
+                    f"rpt show {node_number}"
+                )
+            else:
+                reply = await self._remote_client(host_name).get_node_status(node_number)
+                return_code = int(reply.get("returncode", -1))
+                stdout = str(reply.get("stdout") or "")
+                stderr = str(reply.get("stderr") or "")
 
-            status = {
+            status: dict[str, Any] = {
                 "node": node_number,
                 "online": False,
                 "connected": False,
                 "error": None,
                 "raw_output": stdout,
             }
+            if host_name is not None:
+                status["host"] = host_name
 
             if return_code == 0:
                 # Parse node status from output
@@ -256,13 +464,16 @@ class AsteriskManager:
 
         except Exception as e:
             logger.error(f"Failed to get status for node {node_number}: {e}")
-            return {
+            status = {
                 "node": node_number,
                 "online": False,
                 "connected": False,
                 "error": str(e),
                 "raw_output": "",
             }
+            if host_name is not None:
+                status["host"] = host_name
+            return status
 
     async def get_all_nodes_status(self) -> list[dict[str, Any]]:
         """
@@ -360,6 +571,10 @@ class AsteriskManager:
             logger.error("Asterisk cannot play %s: %s", audio_path, wav_problem)
             return False
 
+        host_name = self._node_host(node_number)
+        if host_name is not None:
+            return await self._play_on_remote_node(host_name, node_number, audio_path)
+
         # app_rpt silently ignores "rpt localplay" for a node it does not host (exit 0, no
         # output), so check the node exists before reporting playback as started.
         local_nodes = await self.get_local_nodes()
@@ -396,7 +611,7 @@ class AsteriskManager:
             # Build the rpt playback command
             # Format: rpt localplay <node> <filename> for local playback
             # Format: rpt playback <node> <filename> for global playback
-            playback_mode = getattr(self.config, "playback_mode", "local").lower()
+            playback_mode = self._playback_mode_for(node_number)
             if playback_mode == "global":
                 command = f"rpt playback {node_number} {playback_path}"
             else:
@@ -450,6 +665,56 @@ class AsteriskManager:
         except Exception as e:
             logger.error(f"Error playing audio on node {node_number}: {e}", exc_info=True)
             return False
+
+    async def _play_on_remote_node(
+        self, host_name: str, node_number: int, audio_path: Path
+    ) -> bool:
+        """Upload an alert to a remote host (once per file) and queue it on the node."""
+        mode = self._playback_mode_for(node_number)
+        try:
+            client = self._remote_client(host_name)
+            remote_nodes = await client.get_local_nodes()
+            if remote_nodes is not None and int(node_number) not in remote_nodes:
+                logger.error(
+                    "Node %s is not hosted by %s (rpt localnodes: %s); not playing",
+                    node_number,
+                    host_name,
+                    sorted(remote_nodes),
+                )
+                return False
+            reply = await client.play_file(audio_path, node_number, mode)
+        except RemoteHostError as e:
+            logger.error("Playback on node %s via %s failed: %s", node_number, host_name, e)
+            return False
+        except Exception as e:
+            logger.error(
+                "Error playing audio on node %s via %s: %s",
+                node_number,
+                host_name,
+                e,
+                exc_info=True,
+            )
+            return False
+
+        cli_error = _playback_cli_error(
+            str(reply.get("stdout") or ""), str(reply.get("stderr") or "")
+        )
+        if cli_error:
+            logger.error(
+                "Asterisk on %s rejected playback on node %s: %s",
+                host_name,
+                node_number,
+                cli_error,
+            )
+            return False
+        logger.info(
+            "Started audio playback on node %s via %s (mode: %s): %s",
+            node_number,
+            host_name,
+            mode,
+            audio_path.name,
+        )
+        return True
 
     async def play_audio_on_all_nodes(self, audio_path: Path) -> list[int]:
         """
@@ -511,6 +776,16 @@ class AsteriskManager:
         Returns:
             True if stop command was sent successfully, False otherwise
         """
+        host_name = self._node_host(node_number)
+        if host_name is not None:
+            try:
+                await self._remote_client(host_name).stop(node_number)
+            except RemoteHostError as e:
+                logger.warning("Failed to stop audio on node %s: %s", node_number, e)
+                return False
+            logger.info("Stopped audio playback on node %s via %s", node_number, host_name)
+            return True
+
         try:
             # Use rpt stop command
             command = f"rpt stop {node_number}"
@@ -563,6 +838,9 @@ class AsteriskManager:
         Returns:
             True if key command was sent successfully, False otherwise
         """
+        if self._node_host(node_number) is not None:
+            logger.warning("Keying is not supported for remote node %s", node_number)
+            return False
         try:
             command = f"rpt key {node_number}"
             return_code, stdout, stderr = await self._run_asterisk_command(command)
@@ -588,6 +866,9 @@ class AsteriskManager:
         Returns:
             True if unkey command was sent successfully, False otherwise
         """
+        if self._node_host(node_number) is not None:
+            logger.warning("Unkeying is not supported for remote node %s", node_number)
+            return False
         try:
             command = f"rpt unkey {node_number}"
             return_code, stdout, stderr = await self._run_asterisk_command(command)
@@ -603,6 +884,31 @@ class AsteriskManager:
             logger.error(f"Error unkeying node {node_number}: {e}")
             return False
 
+    def get_hosts_status(self) -> dict[str, dict[str, Any]]:
+        """Summary of configured remote hosts and their last known reachability."""
+        hosts: dict[str, Any] = getattr(self, "hosts", {}) or {}
+        clients: dict[str, RemoteHostClient] = getattr(self, "_remote_clients", {}) or {}
+        all_nodes = self.config.get_nodes_list()
+        out: dict[str, dict[str, Any]] = {}
+        for name, cfg in hosts.items():
+            host_nodes = [n for n in all_nodes if self._node_host(n) == name]
+            client = clients.get(name)
+            reach = client.last_reachability if client is not None else None
+            out[name] = {
+                "name": name,
+                "address": cfg.address,
+                "port": cfg.port,
+                "user": cfg.user,
+                "gpsd_enabled": bool(cfg.gpsd and cfg.gpsd.enabled),
+                "nodes": host_nodes,
+                "reachable": reach.get("reachable") if reach else None,
+                "checked_at": reach.get("checked_at") if reach else None,
+                "version": reach.get("version") if reach else None,
+                "local_nodes": reach.get("local_nodes") if reach else None,
+                "error": (reach.get("error") or reach.get("asterisk_error")) if reach else None,
+            }
+        return out
+
     def get_status(self) -> dict[str, Any]:
         """
         Get Asterisk manager status.
@@ -616,4 +922,6 @@ class AsteriskManager:
             "audio_delay": self.config.audio_delay,
             "asterisk_path": str(self.asterisk_path),
             "asterisk_exists": self.asterisk_path.exists(),
+            "remote_hosts": self._remote_hosts_in_use(),
+            "hosts": self.get_hosts_status(),
         }

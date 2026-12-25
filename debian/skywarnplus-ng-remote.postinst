@@ -1,0 +1,36 @@
+#!/bin/sh
+set -e
+
+AGENT_USER=skywarn
+AGENT_HOME=/var/lib/skywarnplus-remote
+
+case "$1" in
+    configure)
+        if ! getent passwd "$AGENT_USER" >/dev/null; then
+            # A real shell is required: sshd runs the forced command through it.
+            adduser --system --group --home "$AGENT_HOME" --shell /bin/sh "$AGENT_USER"
+        elif [ "$(getent passwd "$AGENT_USER" | cut -d: -f7)" != "/bin/sh" ]; then
+            usermod --shell /bin/sh "$AGENT_USER"
+        fi
+        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME"
+        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME/alerts"
+        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME/tail"
+        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME/tones"
+        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME/id"
+        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0700 "$AGENT_HOME/.ssh"
+        if [ ! -s "$AGENT_HOME/.ssh/authorized_keys" ]; then
+            echo "skywarnplus-ng-remote: authorize the central host with:" >&2
+            echo "  sudo skywarnplus-remote-authorize '<contents of id_ed25519.pub from the central host>'" >&2
+        fi
+        ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+        ;;
+    *)
+        echo "postinst called with unknown argument \`$1'" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

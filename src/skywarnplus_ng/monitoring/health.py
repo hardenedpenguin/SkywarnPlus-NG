@@ -309,14 +309,25 @@ class HealthMonitor:
         delivery = (state or {}).get("node_delivery") or {}
         if not isinstance(delivery, dict):
             delivery = {}
-        details: dict[str, Any] = {"node_delivery": {}}
+        hosts_status = (
+            self.asterisk_manager.get_hosts_status()
+            if hasattr(self.asterisk_manager, "get_hosts_status")
+            else {}
+        )
+        details: dict[str, Any] = {"node_delivery": {}, "hosts": hosts_status}
         failing: list[str] = []
         attempted = 0
         for node in nodes:
             raw = delivery.get(str(node))
             entry = raw if isinstance(raw, dict) else {}
             failures = int(entry.get("consecutive_failures", 0) or 0)
+            node_host = (
+                self.config.asterisk.get_host_for_node(node)
+                if hasattr(self.config.asterisk, "get_host_for_node")
+                else None
+            )
             details["node_delivery"][str(node)] = {
+                "host": node_host,
                 "last_success_at": entry.get("last_success_at"),
                 "last_failure_at": entry.get("last_failure_at"),
                 "consecutive_failures": failures,

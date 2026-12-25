@@ -194,24 +194,35 @@ class TailMessageManager:
 
         return text
 
-    def build_tail_message(self, alerts: list[WeatherAlert]) -> bool:
+    def filter_included_alerts(self, alerts: list[WeatherAlert]) -> list[WeatherAlert]:
+        """Return alerts eligible for tail message inclusion."""
+        return [alert for alert in alerts if self._should_include_alert(alert)]
+
+    def build_tail_message(
+        self, alerts: list[WeatherAlert], output_path: Path | None = None
+    ) -> bool:
         """
         Build tail message audio file from active alerts.
 
         Args:
             alerts: List of active alerts
+            output_path: Optional override destination path (defaults to ``tail_message_path``)
 
         Returns:
             True if tail message was built successfully
         """
+        target_path = output_path if output_path is not None else self.tail_message_path
         if not self.alert_config.tail_message:
             logger.debug("Tail messages disabled, removing tail message file")
-            self._remove_tail_message()
+            if output_path is None:
+                self._remove_tail_message()
+            else:
+                target_path.unlink(missing_ok=True)
             return True
 
         try:
             # Filter alerts that should be included
-            included_alerts = [alert for alert in alerts if self._should_include_alert(alert)]
+            included_alerts = self.filter_included_alerts(alerts)
 
             # If no alerts to include, create silent tail message
             if not included_alerts:
@@ -291,8 +302,9 @@ class TailMessageManager:
                 combined_sound = silence + combined_sound
 
             # Export to tail message file
-            logger.info(f"Writing tail message to {self.tail_message_path}")
-            combined_sound.export(str(self.tail_message_path), format="wav")
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            logger.info(f"Writing tail message to {target_path}")
+            combined_sound.export(str(target_path), format="wav")
 
             return True
 

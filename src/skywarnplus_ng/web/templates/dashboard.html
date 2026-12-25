@@ -173,6 +173,15 @@
                     </div>
                 </div>
             </div>
+
+            <div id="asl-nodes-card" class="card mt-6 hidden" aria-labelledby="asl-nodes-heading">
+                <div class="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+                    <h2 id="asl-nodes-heading" class="text-xl font-semibold text-gray-900 dark:text-white">ASL3 Nodes</h2>
+                    <span id="asl-nodes-summary" class="text-xs text-gray-500 dark:text-gray-400"></span>
+                </div>
+                <div id="asl-hosts-badges" class="hidden flex flex-wrap gap-1.5 mb-3 pb-3 border-b border-gray-200 dark:border-gray-700"></div>
+                <div id="asl-nodes-list" class="divide-y divide-gray-200 dark:divide-gray-700"></div>
+            </div>
         </div>
     </div>
 </div>
@@ -182,6 +191,7 @@
 <script>
     let refreshInterval = null;
     const FIRST_RUN_KEY = 'swn_dashboard_first_run_dismissed';
+    const IS_AUTHENTICATED = {{ 'true' if is_authenticated|default(false) else 'false' }};
 
     function applyConfiguredDashboardUI(isConfigured) {
         var checklist = document.getElementById('dashboard-first-run');
@@ -945,6 +955,146 @@
         container.innerHTML = componentsHtml;
     }
 
+    function renderAslNodes(status) {
+        var card = document.getElementById('asl-nodes-card');
+        var listEl = document.getElementById('asl-nodes-list');
+        var summaryEl = document.getElementById('asl-nodes-summary');
+        var hostsEl = document.getElementById('asl-hosts-badges');
+        if (!card || !listEl) return;
+
+        var rawNodes = (status && status.asterisk_enabled && Array.isArray(status.asterisk_nodes))
+            ? status.asterisk_nodes
+            : [];
+        if (!rawNodes.length) {
+            card.classList.add('hidden');
+            return;
+        }
+        card.classList.remove('hidden');
+
+        var hosts = (status && status.hosts && typeof status.hosts === 'object') ? status.hosts : {};
+        var byNode = (status && status.alerts_by_node && typeof status.alerts_by_node === 'object')
+            ? status.alerts_by_node
+            : {};
+        var stateDelivery = (status && status.node_delivery && typeof status.node_delivery === 'object')
+            ? status.node_delivery
+            : {};
+
+        var hostNames = Object.keys(hosts);
+        if (hostsEl) {
+            if (hostNames.length > 0) {
+                hostsEl.classList.remove('hidden');
+                hostsEl.innerHTML = hostNames.map(function (hname) {
+                    var h = hosts[hname] || {};
+                    var badgeCls = 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300';
+                    var dotCls = 'bg-gray-400';
+                    var stateTxt = 'unchecked';
+                    if (h.reachable === true && !h.asterisk_error) {
+                        badgeCls = 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300';
+                        dotCls = 'bg-green-500';
+                        stateTxt = 'reachable';
+                    } else if (h.reachable === false || h.asterisk_error) {
+                        badgeCls = 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300';
+                        dotCls = 'bg-red-500';
+                        stateTxt = h.asterisk_error ? 'asterisk error' : 'unreachable';
+                    }
+                    var tip = h.error || h.asterisk_error || (h.address ? (h.user + '@' + h.address + ':' + h.port) : hname);
+                    return '<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium ' + badgeCls + '" title="' + escHtml(tip) + '">' +
+                        '<span class="w-1.5 h-1.5 rounded-full ' + dotCls + '"></span>' +
+                        '@' + escHtml(hname) + ' · ' + escHtml(stateTxt) +
+                        '</span>';
+                }).join('');
+            } else {
+                hostsEl.classList.add('hidden');
+                hostsEl.innerHTML = '';
+            }
+        }
+
+        if (summaryEl) {
+            summaryEl.textContent = rawNodes.length + (rawNodes.length === 1 ? ' node' : ' nodes');
+        }
+
+        listEl.innerHTML = rawNodes.map(function (item) {
+            var num = (typeof item === 'number') ? item : (item && item.number);
+            var key = String(num);
+            var nodeMeta = byNode[key] || {};
+            var hostName = (typeof item === 'object' && item && item.host) ? item.host : (nodeMeta.host || null);
+            var delivery = nodeMeta.delivery || stateDelivery[key] || null;
+
+            var badgeHtml;
+            if (hostName) {
+                var h = hosts[hostName] || {};
+                var hCls = 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/30 dark:text-indigo-300';
+                if (h.reachable === true && !h.asterisk_error) {
+                    hCls = 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300';
+                } else if (h.reachable === false || h.asterisk_error) {
+                    hCls = 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300';
+                }
+                badgeHtml = '<span class="px-2 py-0.5 rounded-full text-xs font-mono font-medium ' + hCls + '">@' + escHtml(hostName) + '</span>';
+            } else {
+                badgeHtml = '<span class="px-2 py-0.5 rounded-full text-xs font-mono font-medium bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300">local</span>';
+            }
+
+            var delText = 'no playback yet';
+            var delCls = 'text-gray-500 dark:text-gray-400';
+            if (delivery) {
+                var fails = Number(delivery.consecutive_failures || 0);
+                if (fails > 0) {
+                    delText = fails + ' consecutive failure' + (fails === 1 ? '' : 's');
+                    if (delivery.last_failure_at) {
+                        delText += ' · ' + formatRelativeTime(delivery.last_failure_at);
+                    }
+                    delCls = 'text-red-600 dark:text-red-400 font-medium';
+                } else if (delivery.last_success_at) {
+                    delText = 'last played ' + formatRelativeTime(delivery.last_success_at).replace('Just now', 'just now');
+                    delCls = 'text-green-700 dark:text-green-400';
+                }
+            }
+
+            var gpsLine = '';
+            if (nodeMeta.gps && nodeMeta.gps.active && nodeMeta.gps.county_code) {
+                var zLabel = nodeMeta.gps.county_name
+                    ? (nodeMeta.gps.county_code + ' (' + nodeMeta.gps.county_name + ')')
+                    : nodeMeta.gps.county_code;
+                gpsLine = '<p class="text-xs text-blue-600 dark:text-blue-400 mt-0.5">GPS zone: ' + escHtml(zLabel) + '</p>';
+            }
+
+            var actionHtml = IS_AUTHENTICATED
+                ? '<button type="button" class="btn-secondary text-xs py-1 px-2 shrink-0" onclick="testDashboardNodeAudio(' + Number(num) + ', this)" title="Play test chime on node ' + escHtml(key) + '">Chime</button>'
+                : '';
+
+            return '<div class="py-2.5 flex items-center justify-between gap-2">' +
+                '<div class="min-w-0">' +
+                    '<div class="flex items-center gap-2 flex-wrap">' +
+                        '<span class="text-sm font-semibold font-mono text-gray-900 dark:text-white">' + escHtml(key) + '</span>' +
+                        badgeHtml +
+                    '</div>' +
+                    '<p class="text-xs mt-0.5 ' + delCls + '">' + escHtml(delText) + '</p>' +
+                    gpsLine +
+                '</div>' +
+                actionHtml +
+            '</div>';
+        }).join('');
+    }
+
+    async function testDashboardNodeAudio(nodeNum, btn) {
+        var origText = btn ? btn.textContent : '';
+        try {
+            if (btn) { btn.disabled = true; btn.textContent = 'Playing…'; }
+            var res = await apiCall('/api/nodes/' + encodeURIComponent(String(nodeNum)) + '/test-audio', { method: 'POST' }, false);
+            if (res && res.ok) {
+                showNotification('Test chime played on node ' + nodeNum, 'success');
+            } else {
+                showNotification((res && res.error) || ('Test chime failed on node ' + nodeNum), 'error');
+            }
+            var freshStatus = await apiCall('/api/status', {}, false);
+            renderAslNodes(freshStatus);
+        } catch (err) {
+            showNotification(err.message || ('Test chime failed on node ' + nodeNum), 'error');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = origText; }
+        }
+    }
+
     // Load dashboard data
     async function loadDashboardData() {
         try {
@@ -957,6 +1107,7 @@
             renderTsunamis(status.tsunami);
             renderSpaceWeather(status.space_weather);
             renderVolcanoes(status.volcano);
+            renderAslNodes(status);
 
             const alertsResp = await apiCall('/api/alerts', {}, false);
             const alertsList = Array.isArray(alertsResp) ? alertsResp : (alertsResp.alerts || []);
@@ -1016,6 +1167,7 @@
     window.updateStatus = function(status) {
         updateFeedWarnings(status);
         renderNhcStorms(status.nhc);
+        renderAslNodes(status);
         var u = document.getElementById('alerts-updated');
         var a = document.getElementById('alerts-updated-ago');
         if (u && a && status.last_poll) {

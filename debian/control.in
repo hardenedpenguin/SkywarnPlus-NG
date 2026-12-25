@@ -27,7 +27,8 @@ Depends: asl3-asterisk,
          curl,
          ca-certificates,
          wget
-Recommends: apache2
+Recommends: apache2,
+            openssh-client
 Description: Weather alert system for Asterisk/app_rpt nodes
  SkywarnPlus-NG polls NWS alerts, drives voice announcements on Asterisk
  nodes, and provides a web dashboard. This package ships a prebuilt Python
@@ -35,3 +36,23 @@ Description: Weather alert system for Asterisk/app_rpt nodes
  .
  Target systems are AllStar Link 3 nodes with asl3-asterisk and asl3-tts.
  Voice synthesis uses the asl-tts CLI with Piper models in /var/lib/piper-tts.
+ .
+ Nodes on other ASL3 machines can be fed over SSH; install
+ skywarnplus-ng-remote on those machines (openssh-client is needed here).
+
+Package: skywarnplus-ng-remote
+Architecture: all
+Depends: python3 (>= 3.11),
+         asl3-asterisk,
+         openssh-server,
+         sudo,
+         adduser,
+         ${misc:Depends}
+Description: Remote node agent for a central SkywarnPlus-NG
+ Lets a skywarnplus-ng instance on another machine play weather alerts on
+ this machine's AllStar Link 3 nodes. Alert audio arrives over SSH as the
+ skywarn user, whose key may only run a restricted agent, and is played with
+ rpt localplay so it stays on the local transmitter.
+ .
+ Authorize the central host with skywarnplus-remote-authorize. Uses only the
+ Python 3 standard library.

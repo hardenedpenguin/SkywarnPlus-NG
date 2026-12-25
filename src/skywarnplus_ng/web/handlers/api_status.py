@@ -90,10 +90,16 @@ class StatusApiMixin:
                 }
             mobile_service = getattr(self.app, "mobile_county_service", None)
             if mobile_service and mobile_service.is_gps_active():
-                gps_code = mobile_service.active_gps_county_code
-                gps_name = mobile_service.active_gps_county_name
-                if gps_code and gps_name:
-                    county_code_to_name[gps_code] = gps_name
+                get_zones = getattr(mobile_service, "get_active_gps_zones", None)
+                if callable(get_zones):
+                    for gps_code, gps_name in get_zones().items():
+                        if gps_code and gps_name:
+                            county_code_to_name[gps_code] = gps_name
+                else:
+                    gps_code = mobile_service.active_gps_county_code
+                    gps_name = mobile_service.active_gps_county_name
+                    if gps_code and gps_name:
+                        county_code_to_name[gps_code] = gps_name
 
             # Build county_name_to_code once (used for area_desc matching)
             county_name_to_code = {}
@@ -221,8 +227,15 @@ class StatusApiMixin:
             status["has_alerts"] = len(alerts_data) > 0
             status["alerts"] = alerts_data
 
-            # Per-node alerts for Supermon (per-node counties)
+            # Per-node alerts for Supermon (per-node counties) + host/delivery metadata
             alerts_by_node: dict[str, dict[str, Any]] = {}
+            state_delivery = (
+                self.app.state.get("node_delivery", {})
+                if self.app and isinstance(getattr(self.app, "state", None), dict)
+                else {}
+            )
+            if not isinstance(state_delivery, dict):
+                state_delivery = {}
             if self.app and hasattr(self.app, "config") and self.app.config.asterisk.enabled:
                 for node in self.app.config.asterisk.get_nodes_list():
                     if mobile_service:
@@ -236,18 +249,30 @@ class StatusApiMixin:
                             set(node_counties) if node_counties else set(county_code_to_name.keys())
                         )
                     node_alerts = build_alerts_data(allowed)
+                    node_host = self.app.config.asterisk.get_host_for_node(node)
+                    node_playback_mode = self.app.config.asterisk.get_playback_mode_for_node(node)
+                    raw_del = state_delivery.get(str(node))
                     node_entry: dict[str, Any] = {
                         "has_alerts": len(node_alerts) > 0,
                         "alerts": node_alerts,
                         "effective_counties": sorted(allowed) if allowed else [],
+                        "host": node_host,
+                        "playback_mode": node_playback_mode,
+                        "delivery": dict(raw_del) if isinstance(raw_del, dict) else None,
                     }
-                    if mobile_service and mobile_service.get_gps_controlled_node() == node:
-                        node_entry["gps"] = {
-                            "active": mobile_service.is_gps_active(),
-                            "county_code": mobile_service.active_gps_county_code,
-                            "county_name": mobile_service.active_gps_county_name,
-                            "gps_only": mobile_service.is_gps_only_node(node),
-                        }
+                    if mobile_service:
+                        get_node_gps = getattr(mobile_service, "get_node_gps_status", None)
+                        if callable(get_node_gps):
+                            node_gps = get_node_gps(node)
+                            if node_gps is not None:
+                                node_entry["gps"] = node_gps
+                        elif mobile_service.get_gps_controlled_node() == node:
+                            node_entry["gps"] = {
+                                "active": mobile_service.is_gps_active(),
+                                "county_code": mobile_service.active_gps_county_code,
+                                "county_name": mobile_service.active_gps_county_name,
+                                "gps_only": mobile_service.is_gps_only_node(node),
+                            }
                     alerts_by_node[str(node)] = node_entry
 
             # Supermon compatibility: ?nodes=546051,546055,546056 requests status for specific nodes.
@@ -266,10 +291,51 @@ class StatusApiMixin:
 
             status["alerts_by_node"] = alerts_by_node
 
-            if mobile_service and self.config.gpsd.enabled:
+            has_any_gpsd = bool(
+                mobile_service
+                and (
+                    self.config.gpsd.enabled
+                    or (
+                        callable(getattr(mobile_service, "has_any_gpsd_enabled", None))
+                        and mobile_service.has_any_gpsd_enabled()
+                    )
+                )
+            )
+            if mobile_service and has_any_gpsd:
                 status["gps"] = mobile_service.get_status()
             else:
                 status.pop("gps", None)
+
+            # Ensure remote host summary is always present when hosts are configured
+            ast_mgr = getattr(self.app, "asterisk_manager", None) if self.app else None
+            get_hosts_status = getattr(ast_mgr, "get_hosts_status", None)
+            if callable(get_hosts_status):
+                status["hosts"] = get_hosts_status()
+            elif self.config.hosts:
+                status["hosts"] = {
+                    hname: {
+                        "address": hcfg.address,
+                        "port": hcfg.port,
+                        "user": hcfg.user,
+                        "nodes": [
+                            nc.number
+                            for nc in (
+                                self.config.asterisk.get_node_config(n)
+                                for n in self.config.asterisk.get_nodes_list()
+                            )
+                            if nc is not None and nc.host == hname
+                        ],
+                        "reachable": None,
+                        "checked_at": None,
+                        "version": None,
+                        "local_nodes": None,
+                        "asterisk_error": None,
+                        "error": None,
+                    }
+                    for hname, hcfg in self.config.hosts.items()
+                }
+            else:
+                status["hosts"] = {}
 
             # Ensure asterisk_nodes is JSON-serializable (int | NodeConfig -> int | dict)
             if self.config.asterisk.enabled:
