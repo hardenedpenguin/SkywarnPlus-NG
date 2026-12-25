@@ -230,11 +230,18 @@ class MobileCountyService:
             gpsd_enabled = bool(self.config.gpsd.enabled and pos_cfg.use_gps_position)
 
         if gpsd_enabled:
-            fix = await poll_gpsd_fix(
-                host=gpsd_host,
-                port=gpsd_port,
-                timeout=connect_timeout,
-            )
+            try:
+                fix = await poll_gpsd_fix(
+                    host=gpsd_host,
+                    port=gpsd_port,
+                    timeout=connect_timeout,
+                )
+            except (OSError, EOFError, TimeoutError, ValueError) as exc:
+                # e.g. the connection resets after it was established
+                logger.warning(
+                    "gpsd poll failed for %s (%s:%s): %s", source_key, gpsd_host, gpsd_port, exc
+                )
+                fix = None
             if fix is None:
                 if static:
                     return (static[0], static[1], "static"), None
@@ -307,8 +314,21 @@ class MobileCountyService:
                 self._set_source_inactive(key, "no_gps_node", [])
 
         await asyncio.gather(
-            *(self._refresh_source(key, nodes, now) for key, nodes in nodes_by_source.items())
+            *(
+                self._refresh_source_isolated(key, nodes, now)
+                for key, nodes in nodes_by_source.items()
+            )
         )
+
+    async def _refresh_source_isolated(
+        self, source_key: str, controlled_nodes: list[int], now: datetime
+    ) -> None:
+        """Refresh one source; a failure falls back to inactive without affecting others."""
+        try:
+            await self._refresh_source(source_key, controlled_nodes, now)
+        except Exception as exc:
+            logger.warning("GPS source %s refresh failed: %s", source_key, exc, exc_info=True)
+            self._set_source_inactive(source_key, "error", controlled_nodes)
 
     async def _refresh_source(
         self, source_key: str, controlled_nodes: list[int], now: datetime

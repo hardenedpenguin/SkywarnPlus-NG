@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
-from . import __version__
+from . import __version__, safefs
 from .paths import (
     AGENT_CONF_PATH,
     ALERT_NAME_RE,
@@ -387,20 +387,39 @@ class Agent:
                 removed = [line for line in reply["stdout"].splitlines() if line.strip()]
                 return {"removed": removed}
 
-        tail_dir = self.settings.tail_dir
-        if not tail_dir.exists():
-            return {"removed": []}
         try:
-            removed = []
-            for entry in os.scandir(tail_dir.resolve()):
-                if entry.is_file(follow_symlinks=False) and ALERT_NAME_RE.match(entry.name):
-                    os.unlink(entry.path)
-                    removed.append(entry.name)
-            return {"removed": sorted(removed)}
+            return {"removed": self._remove_all_tail()}
         except PermissionError:
             reply = self._ctl("rm-tail")
             removed = [line for line in reply["stdout"].splitlines() if line.strip()]
             return {"removed": removed}
+
+    def _remove_all_tail(self) -> list[str]:
+        tail_dir = self.settings.tail_dir
+        try:
+            dir_fd = safefs.open_dir(tail_dir)
+        except FileNotFoundError:
+            return []
+        except OSError as e:
+            if safefs.is_refused_link(e):
+                raise AgentError(
+                    f"refusing to use symlinked tail_dir: {tail_dir}", "forbidden"
+                ) from e
+            raise
+        try:
+            removed = []
+            with os.scandir(dir_fd) as entries:
+                names = [
+                    entry.name
+                    for entry in entries
+                    if entry.is_file(follow_symlinks=False) and ALERT_NAME_RE.match(entry.name)
+                ]
+            for name in names:
+                os.unlink(name, dir_fd=dir_fd)
+                removed.append(name)
+            return sorted(removed)
+        finally:
+            os.close(dir_fd)
 
     def prune_alerts(self) -> int:
         """Delete stored alerts (and abandoned uploads) older than the retention period."""

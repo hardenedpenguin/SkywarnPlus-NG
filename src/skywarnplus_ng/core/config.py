@@ -519,7 +519,16 @@ class AlertConfig(BaseModel):
     @field_validator("tail_message_targets", mode="before")
     @classmethod
     def _null_tail_targets_to_empty(cls, value: Any) -> Any:
-        return {} if value is None else value
+        if value is None:
+            return {}
+        if isinstance(value, dict):
+            for host_name, dest in value.items():
+                # Path("") becomes "."; a tail target must name a file, unlike tone/ID dirs.
+                if dest is None or str(dest).strip() in ("", "."):
+                    raise ValueError(
+                        f"tail_message_targets[{host_name!r}] must be a remote file path"
+                    )
+        return value
 
 
 def _migrate_legacy_geo_hazard_position(yaml_data: dict) -> None:

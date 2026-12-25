@@ -12,15 +12,17 @@ Run as root on the remote node with the line from the central host's
 import argparse
 import base64
 import binascii
+import errno
 import os
 import pwd
 import re
+import stat
 import struct
 import sys
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+from . import safefs
 from .paths import AGENT_PATH, AUTHORIZED_KEYS_PATH, SERVICE_USER
 
 KEY_TYPE = "ssh-ed25519"
@@ -60,7 +62,10 @@ def authorized_line(blob: str, comment: str) -> str:
 
 
 def _line_blob(line: str) -> str | None:
-    fields = line.split()
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    fields = stripped.split()
     for index, value in enumerate(fields[:-1]):
         if value == KEY_TYPE:
             return fields[index + 1]
@@ -71,36 +76,84 @@ def authorize_key(key_text: str, authorized_keys: Path) -> bool:
     """
     Add the key restricted to the agent.
 
+    As root the ``.ssh`` directory and file end up ``root:skywarn`` (0750/0640) so the
+    agent account cannot rewrite its own keys; sshd StrictModes accepts root-owned paths.
+    ``.ssh`` and ``authorized_keys`` are never followed through symlinks.
+
     Returns:
         False when the key was already authorized (the file is left unchanged).
     """
     blob, comment = parse_public_key(key_text)
-    existing = authorized_keys.read_text().splitlines() if authorized_keys.exists() else []
-    if any(_line_blob(line) == blob for line in existing):
-        return False
-    lines = [*existing, authorized_line(blob, comment)]
-    _write_authorized_keys(authorized_keys, lines)
+    path = Path(os.path.abspath(authorized_keys))
+    owner = pwd.getpwnam(SERVICE_USER) if os.geteuid() == 0 else None
+    dir_fd = _open_key_dir(path.parent, owner)
+    try:
+        existing = _read_lines(dir_fd, path)
+        if any(_line_blob(line) == blob for line in existing):
+            return False
+        _write_authorized_keys(
+            dir_fd, path.name, [*existing, authorized_line(blob, comment)], owner
+        )
+    finally:
+        os.close(dir_fd)
     return True
 
 
-def _write_authorized_keys(path: Path, lines: list[str]) -> None:
-    owner = None
-    if os.geteuid() == 0:
-        owner = pwd.getpwnam(SERVICE_USER)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
-    if owner is not None:
-        os.chown(path.parent, owner.pw_uid, owner.pw_gid)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".authorized_keys-")
+def _open_key_dir(directory: Path, owner: pwd.struct_passwd | None) -> int:
+    parent_fd = os.open(directory.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        with os.fdopen(fd, "w") as handle:
+        try:
+            os.mkdir(directory.name, 0o700, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        try:
+            fd = safefs.open_dir(directory.name, dir_fd=parent_fd)
+        except OSError as e:
+            if safefs.is_refused_link(e):
+                raise AuthorizeError(f"refusing to use {directory}: not a real directory") from e
+            raise
+    finally:
+        os.close(parent_fd)
+    allowed = {0, owner.pw_uid} if owner is not None else {os.geteuid()}
+    if os.fstat(fd).st_uid not in allowed:
+        os.close(fd)
+        raise AuthorizeError(f"refusing to use {directory}: unexpected owner")
+    return fd
+
+
+def _read_lines(dir_fd: int, path: Path) -> list[str]:
+    try:
+        fd = os.open(path.name, safefs.READ_FLAGS, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise AuthorizeError(f"refusing to follow symlink {path}") from e
+        raise
+    with open(fd, encoding="utf-8", errors="surrogateescape") as handle:
+        st = os.fstat(handle.fileno())
+        # A hard link could expose another file's contents in the rewritten copy.
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise AuthorizeError(f"refusing to use {path}: not a single-link regular file")
+        return handle.read().splitlines()
+
+
+def _write_authorized_keys(
+    dir_fd: int, name: str, lines: list[str], owner: pwd.struct_passwd | None
+) -> None:
+    os.fchmod(dir_fd, 0o750 if owner is not None else 0o700)
+    if owner is not None:
+        os.fchown(dir_fd, 0, owner.pw_gid)
+    fd, tmp_name = safefs.create_temp(dir_fd, ".authorized_keys-")
+    try:
+        with open(fd, "w", encoding="utf-8", errors="surrogateescape") as handle:
             handle.write("\n".join(lines) + "\n")
-        os.chmod(tmp_name, 0o600)
-        if owner is not None:
-            os.chown(tmp_name, owner.pw_uid, owner.pw_gid)
-        os.replace(tmp_name, path)
+            os.fchmod(handle.fileno(), 0o640 if owner is not None else 0o600)
+            if owner is not None:
+                os.fchown(handle.fileno(), 0, owner.pw_gid)
+        os.replace(tmp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
+        safefs.unlink_quietly(tmp_name, dir_fd)
         raise
 
 

@@ -8,6 +8,7 @@ host, so playback stays on the remote node's local transmitter.
 
 import asyncio
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -34,6 +35,9 @@ REMOTE_LOCAL_NODES_CACHE_SECONDS = 60.0
 # Seconds an uploaded alert is assumed to still exist on the host (the agent prunes
 # uploads older than its retention, 2 hours by default).
 REMOTE_UPLOAD_CACHE_SECONDS = 3600.0
+# Seconds before cached tail/tone/ID state is revalidated by pushing again; bounds how long
+# a reinstalled host (or one whose asset files were lost) can stay without them.
+REMOTE_ASSET_CACHE_SECONDS = 900.0
 # Seconds allowed for a command after the SSH connection is up.
 REMOTE_COMMAND_TIMEOUT_SECONDS = 30.0
 REMOTE_UPLOAD_TIMEOUT_SECONDS = 120.0
@@ -43,6 +47,9 @@ _MAX_CONTROL_DIR_LENGTH = 100 - len("/ctl-") - 40
 
 # ssh exits 255 for its own errors (connection refused, auth failure, host key mismatch).
 SSH_TRANSPORT_ERROR = 255
+
+# Asset-state generations are unique across clients so a replaced client never matches.
+_asset_generations = itertools.count(1)
 
 
 class RemoteHostError(Exception):
@@ -148,8 +155,29 @@ class RemoteHostClient:
         self._pushed_assets: dict[tuple[str, str], str] = {}
         self._tail_absent: set[str] = set()
         self._asset_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._asset_generation = next(_asset_generations)
+        self._asset_cache_started = time.monotonic()
         self._control_dir_path: Path | None = None
         self.last_reachability: dict[str, Any] | None = None
+
+    def asset_state_generation(self) -> int:
+        """
+        Identifier of the remote asset state the tail/tone/ID caches describe.
+
+        Changes when the caches are reset: after :data:`REMOTE_ASSET_CACHE_SECONDS`, when the
+        host answers again after a failure, or when its agent version changes. Callers that
+        skip pushes based on their own records must include it in those records.
+        """
+        if time.monotonic() - self._asset_cache_started >= REMOTE_ASSET_CACHE_SECONDS:
+            self.reset_asset_state()
+        return self._asset_generation
+
+    def reset_asset_state(self) -> None:
+        """Forget which tail/tone/ID files the host is believed to have."""
+        self._pushed_assets.clear()
+        self._tail_absent.clear()
+        self._asset_generation = next(_asset_generations)
+        self._asset_cache_started = time.monotonic()
 
     def _control_dir(self) -> Path | None:
         if self._control_dir_path is not None:
@@ -300,6 +328,16 @@ class RemoteHostClient:
         error: str | None = None,
     ) -> None:
         prev = self.last_reachability or {}
+        if reachable and (
+            prev.get("reachable") is False
+            or (
+                version is not None
+                and prev.get("version") is not None
+                and str(version) != prev.get("version")
+            )
+        ):
+            # The host may have been reinstalled or lost files while unreachable.
+            self.reset_asset_state()
         self.last_reachability = {
             "reachable": reachable,
             "checked_at": datetime.now(UTC).isoformat(),
@@ -321,7 +359,8 @@ class RemoteHostClient:
         """
         Nodes app_rpt hosts on the remote Asterisk, cached for a minute.
 
-        Returns ``None`` when the agent answers but Asterisk cannot list nodes.
+        Returns ``None`` when the agent answers but Asterisk cannot list nodes, and an empty
+        set when Asterisk lists no nodes.
 
         Raises:
             RemoteHostError: The host or agent is unreachable.
@@ -337,11 +376,13 @@ class RemoteHostClient:
                     raise
                 logger.warning("%s", e)
                 return None
-            nodes = {int(n) for n in reply.get("nodes") or [] if str(n).isdigit()}
-            result = nodes or None
-            if result is not None:
-                self._local_nodes_cache = (time.monotonic(), result)
-            return result
+            raw_nodes = reply.get("nodes")
+            if not isinstance(raw_nodes, list):
+                logger.warning("%s: localnodes reply has no node list", self.name)
+                return None
+            nodes = {int(n) for n in raw_nodes if str(n).isdigit()}
+            self._local_nodes_cache = (time.monotonic(), nodes)
+            return nodes
 
     async def get_node_status(self, node_number: int) -> dict[str, Any]:
         """``rpt show <node>`` output (``returncode``, ``stdout``, ``stderr``)."""
@@ -425,8 +466,15 @@ class RemoteHostClient:
         cache_key = (kind, remote_dest)
         lock = self._asset_locks.setdefault(cache_key, asyncio.Lock())
         async with lock:
+            self.asset_state_generation()
             if not force and self._pushed_assets.get(cache_key) == sha256:
                 return {"ok": True, "cached": True, "kind": kind, "path": remote_dest}
+            # A failed call may still have changed the remote file, so forget what we knew
+            # before trying and record the new state only once the agent confirms it.
+            self._pushed_assets.pop(cache_key, None)
+            if kind == "tail":
+                self._tail_absent.discard(remote_dest)
+                self._tail_absent.discard("*")
             reply = await self.call(
                 "put-asset",
                 kind,
@@ -435,9 +483,6 @@ class RemoteHostClient:
                 timeout=REMOTE_UPLOAD_TIMEOUT_SECONDS,
             )
             self._pushed_assets[cache_key] = sha256
-            if kind == "tail":
-                self._tail_absent.discard(remote_dest)
-                self._tail_absent.discard("*")
             return reply
 
     async def rm_tail(
@@ -447,14 +492,16 @@ class RemoteHostClient:
         absent_key = remote_dest or "*"
         lock = self._asset_locks.setdefault(("tail", absent_key), asyncio.Lock())
         async with lock:
+            self.asset_state_generation()
             if not force and absent_key in self._tail_absent:
                 return {"ok": True, "cached": True, "removed": []}
-            args = ["rm-tail", remote_dest] if remote_dest else ["rm-tail"]
-            reply = await self.call(*args)
+            self._tail_absent.discard(absent_key)
             if remote_dest:
                 self._pushed_assets.pop(("tail", remote_dest), None)
             else:
                 for key in [k for k in self._pushed_assets if k[0] == "tail"]:
                     del self._pushed_assets[key]
+            args = ["rm-tail", remote_dest] if remote_dest else ["rm-tail"]
+            reply = await self.call(*args)
             self._tail_absent.add(absent_key)
             return reply

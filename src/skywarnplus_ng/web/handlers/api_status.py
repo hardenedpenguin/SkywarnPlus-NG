@@ -17,6 +17,40 @@ logger = logging.getLogger(__name__)
 
 
 class StatusApiMixin:
+    def _build_nodes_meta(self) -> dict[str, dict[str, Any]]:
+        """Per-node host/playback/delivery/GPS metadata shared by HTTP status and WebSocket."""
+        app = getattr(self, "app", None)
+        if not app or not hasattr(app, "config") or not app.config.asterisk.enabled:
+            return {}
+        state = getattr(app, "state", None)
+        state_delivery = state.get("node_delivery", {}) if isinstance(state, dict) else {}
+        if not isinstance(state_delivery, dict):
+            state_delivery = {}
+        mobile_service = getattr(app, "mobile_county_service", None)
+        meta: dict[str, dict[str, Any]] = {}
+        for node in app.config.asterisk.get_nodes_list():
+            raw_del = state_delivery.get(str(node))
+            entry: dict[str, Any] = {
+                "host": app.config.asterisk.get_host_for_node(node),
+                "playback_mode": app.config.asterisk.get_playback_mode_for_node(node),
+                "delivery": dict(raw_del) if isinstance(raw_del, dict) else None,
+            }
+            if mobile_service:
+                get_node_gps = getattr(mobile_service, "get_node_gps_status", None)
+                if callable(get_node_gps):
+                    node_gps = get_node_gps(node)
+                    if node_gps is not None:
+                        entry["gps"] = node_gps
+                elif mobile_service.get_gps_controlled_node() == node:
+                    entry["gps"] = {
+                        "active": mobile_service.is_gps_active(),
+                        "county_code": mobile_service.active_gps_county_code,
+                        "county_name": mobile_service.active_gps_county_name,
+                        "gps_only": mobile_service.is_gps_only_node(node),
+                    }
+            meta[str(node)] = entry
+        return meta
+
     async def api_status_handler(self, request: Request) -> Response:
         """Handle API status endpoint."""
         try:
@@ -229,13 +263,7 @@ class StatusApiMixin:
 
             # Per-node alerts for Supermon (per-node counties) + host/delivery metadata
             alerts_by_node: dict[str, dict[str, Any]] = {}
-            state_delivery = (
-                self.app.state.get("node_delivery", {})
-                if self.app and isinstance(getattr(self.app, "state", None), dict)
-                else {}
-            )
-            if not isinstance(state_delivery, dict):
-                state_delivery = {}
+            nodes_meta = self._build_nodes_meta()
             if self.app and hasattr(self.app, "config") and self.app.config.asterisk.enabled:
                 for node in self.app.config.asterisk.get_nodes_list():
                     if mobile_service:
@@ -249,30 +277,12 @@ class StatusApiMixin:
                             set(node_counties) if node_counties else set(county_code_to_name.keys())
                         )
                     node_alerts = build_alerts_data(allowed)
-                    node_host = self.app.config.asterisk.get_host_for_node(node)
-                    node_playback_mode = self.app.config.asterisk.get_playback_mode_for_node(node)
-                    raw_del = state_delivery.get(str(node))
                     node_entry: dict[str, Any] = {
                         "has_alerts": len(node_alerts) > 0,
                         "alerts": node_alerts,
                         "effective_counties": sorted(allowed) if allowed else [],
-                        "host": node_host,
-                        "playback_mode": node_playback_mode,
-                        "delivery": dict(raw_del) if isinstance(raw_del, dict) else None,
                     }
-                    if mobile_service:
-                        get_node_gps = getattr(mobile_service, "get_node_gps_status", None)
-                        if callable(get_node_gps):
-                            node_gps = get_node_gps(node)
-                            if node_gps is not None:
-                                node_entry["gps"] = node_gps
-                        elif mobile_service.get_gps_controlled_node() == node:
-                            node_entry["gps"] = {
-                                "active": mobile_service.is_gps_active(),
-                                "county_code": mobile_service.active_gps_county_code,
-                                "county_name": mobile_service.active_gps_county_name,
-                                "gps_only": mobile_service.is_gps_only_node(node),
-                            }
+                    node_entry.update(nodes_meta.get(str(node), {}))
                     alerts_by_node[str(node)] = node_entry
 
             # Supermon compatibility: ?nodes=546051,546055,546056 requests status for specific nodes.

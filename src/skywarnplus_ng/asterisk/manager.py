@@ -905,6 +905,7 @@ class AsteriskManager:
                 "checked_at": reach.get("checked_at") if reach else None,
                 "version": reach.get("version") if reach else None,
                 "local_nodes": reach.get("local_nodes") if reach else None,
+                "asterisk_error": reach.get("asterisk_error") if reach else None,
                 "error": (reach.get("error") or reach.get("asterisk_error")) if reach else None,
             }
         return out

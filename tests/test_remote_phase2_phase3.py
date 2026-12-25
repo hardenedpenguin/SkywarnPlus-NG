@@ -366,8 +366,8 @@ async def test_remote_asset_syncer_per_host_tail_ct_id_and_offline_isolation(
                 rpt_id="RPTID.ulaw",
                 id_alerts=["Tornado Warning"],
                 targets={
-                    "uno": Path("/var/lib/skywarnplus-remote/id/RPTID.ulaw"),
-                    "dos": Path("/var/lib/skywarnplus-remote/id/RPTID.ulaw"),
+                    "uno": Path("/var/lib/skywarnplus-remote/id"),
+                    "dos": Path("/var/lib/skywarnplus-remote/id"),
                 },
             ),
         ),
@@ -463,6 +463,11 @@ async def test_remote_asset_syncer_per_host_tail_ct_id_and_offline_isolation(
     assert ("dos", "/var/lib/skywarnplus-remote/tail/wx-tail.wav") in removed
     assert ("tone", b"\x11" * 160) in dos_kinds
     assert ("id", b"\x33" * 160) in dos_kinds
+    id_dests = {(h, dest) for h, k, _, dest in pushed if k == "id"}
+    assert id_dests == {
+        ("uno", "/var/lib/skywarnplus-remote/id/RPTID.ulaw"),
+        ("dos", "/var/lib/skywarnplus-remote/id/RPTID.ulaw"),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -716,6 +721,7 @@ asterisk:
         encoding="utf-8",
     )
     monkeypatch.setenv("SKYWARNPLUS_CONFIG", str(cfg_file))
+    monkeypatch.setattr(skycontrol.os, "geteuid", lambda: 1000)
 
     # pubkey
     assert skycontrol.handle_hosts_command(["pubkey"]) == 0

@@ -4,6 +4,29 @@ set -e
 AGENT_USER=skywarn
 AGENT_HOME=/var/lib/skywarnplus-remote
 
+fail() {
+    echo "skywarnplus-ng-remote: $*" >&2
+    exit 1
+}
+
+# Earlier releases let skywarn own $AGENT_HOME, so its entries may be planted symlinks.
+# Only call this once $AGENT_HOME is root-owned (skywarn can no longer rename entries);
+# a symlink is removed (never followed) and replaced by a real directory.
+real_child_dir() {
+    if [ -L "$1" ]; then
+        echo "skywarnplus-ng-remote: replacing symlink $1 with a directory" >&2
+        rm -f -- "$1"
+    elif [ -e "$1" ] && [ ! -d "$1" ]; then
+        fail "$1 is not a directory; move it aside and run dpkg --configure -a"
+    fi
+    if [ ! -d "$1" ]; then
+        mkdir -- "$1"
+    fi
+    if [ -L "$1" ] || [ ! -d "$1" ]; then
+        fail "$1 is not a real directory"
+    fi
+}
+
 case "$1" in
     configure)
         if ! getent passwd "$AGENT_USER" >/dev/null; then
@@ -12,13 +35,48 @@ case "$1" in
         elif [ "$(getent passwd "$AGENT_USER" | cut -d: -f7)" != "/bin/sh" ]; then
             usermod --shell /bin/sh "$AGENT_USER"
         fi
-        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME"
-        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME/alerts"
-        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME/tail"
-        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME/tones"
-        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0755 "$AGENT_HOME/id"
-        install -d -o "$AGENT_USER" -g "$AGENT_USER" -m 0700 "$AGENT_HOME/.ssh"
-        if [ ! -s "$AGENT_HOME/.ssh/authorized_keys" ]; then
+
+        # The home is root-owned so skywarn cannot swap its entries for symlinks that
+        # root-run tools (this script, skywarnplus-remote-authorize) would then follow.
+        if [ -L "$AGENT_HOME" ] || { [ -e "$AGENT_HOME" ] && [ ! -d "$AGENT_HOME" ]; }; then
+            fail "$AGENT_HOME must be a real directory, not a symlink or file"
+        fi
+        if [ ! -d "$AGENT_HOME" ]; then
+            mkdir -- "$AGENT_HOME"
+        fi
+        chown -h root:root "$AGENT_HOME"
+        chmod 0755 "$AGENT_HOME"
+
+        for dir in alerts tail tones id; do
+            real_child_dir "$AGENT_HOME/$dir"
+            chown -h "$AGENT_USER:$AGENT_USER" "$AGENT_HOME/$dir"
+            chmod 0755 "$AGENT_HOME/$dir"
+        done
+
+        # sshd StrictModes accepts authorized_keys and its directories when they are owned
+        # by root (or the user) and not group/world-writable; sshd reads the file as the
+        # user, so root:skywarn 0750/0640 keeps it readable but not writable by the agent.
+        real_child_dir "$AGENT_HOME/.ssh"
+        chown -h "root:$AGENT_USER" "$AGENT_HOME/.ssh"
+        chmod 0750 "$AGENT_HOME/.ssh"
+        KEYS="$AGENT_HOME/.ssh/authorized_keys"
+        if [ -L "$KEYS" ]; then
+            echo "skywarnplus-ng-remote: removing symlink $KEYS" >&2
+            rm -f -- "$KEYS"
+        elif [ -e "$KEYS" ]; then
+            [ -f "$KEYS" ] || fail "$KEYS is not a regular file"
+            agent_uid="$(getent passwd "$AGENT_USER" | cut -d: -f3)"
+            keys_uid="$(stat -c %u -- "$KEYS")"
+            # A hard link (or foreign owner) could make another file readable by skywarn.
+            if [ "$(stat -c %h -- "$KEYS")" != 1 ] \
+                || { [ "$keys_uid" != 0 ] && [ "$keys_uid" != "$agent_uid" ]; }; then
+                fail "$KEYS has an unexpected owner or hard links; inspect it and run dpkg --configure -a"
+            fi
+            chown -h "root:$AGENT_USER" "$KEYS"
+            chmod 0640 "$KEYS"
+        fi
+
+        if [ ! -s "$KEYS" ]; then
             echo "skywarnplus-ng-remote: authorize the central host with:" >&2
             echo "  sudo skywarnplus-remote-authorize '<contents of id_ed25519.pub from the central host>'" >&2
         fi
