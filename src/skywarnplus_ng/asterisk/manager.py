@@ -152,6 +152,10 @@ class AsteriskManager:
         names = {self._node_host(node) for node in self.config.get_nodes_list()}
         return sorted(name for name in names if name is not None)
 
+    def remote_hosts_in_use(self) -> list[str]:
+        """Names of remote hosts that at least one configured node uses."""
+        return self._remote_hosts_in_use()
+
     def _get_default_ssh_key(self) -> Path:
         if self._default_ssh_key is None:
             private_path, public_line = ensure_ssh_keypair(self.data_dir)

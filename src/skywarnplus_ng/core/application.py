@@ -15,6 +15,7 @@ from ..api.nws_client import NWSClient, NWSClientError
 from ..asterisk.courtesy_tone import CourtesyToneManager
 from ..asterisk.id_change import IDChangeManager
 from ..asterisk.manager import AsteriskError, AsteriskManager
+from ..asterisk.remote_describe import RemoteDescribeListener, RemoteDescribeService
 from ..asterisk.remote_sync import RemoteAssetSyncer
 from ..audio.manager import AudioManager, AudioManagerError
 from ..audio.tail_message import TailMessageManager
@@ -101,6 +102,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
         self.courtesy_tone_manager: CourtesyToneManager | None = None
         self.id_change_manager: IDChangeManager | None = None
         self.remote_asset_syncer: RemoteAssetSyncer | None = None
+        self.remote_describe_listener: RemoteDescribeListener | None = None
         self.script_manager: ScriptManager | None = None
         self.alertscript_manager: AlertScriptManager | None = None
         self._previous_alert_events: set[str] = set()  # Track previous alert events for transitions
@@ -400,6 +402,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
 
         # Load initial state
         self.state = self.state_manager.load_state()
+        self._sync_remote_describe_listener()
         logger.info("Application initialized successfully")
 
     def _initialize_processing_pipeline(self) -> None:
@@ -617,6 +620,10 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                 pass
 
         await self._close_pushover_notifier()
+
+        if self.remote_describe_listener is not None:
+            await self.remote_describe_listener.stop()
+            self.remote_describe_listener = None
 
         if self._background_tasks:
             pending = [t for t in self._background_tasks if not t.done()]
@@ -2195,6 +2202,37 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
             self._delivery_processor_task = None
             logger.info("Notification manager disabled after config reload")
 
+    def _sync_remote_describe_listener(self) -> None:
+        """
+        Listen for DTMF SkyDescribe requests from every remote host that has nodes.
+
+        Safe to call repeatedly (initialize and config reload); stops listening when
+        SkyDescribe or Asterisk is disabled or no node uses a remote host.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            # Config applied outside the running service; the next call retries.
+            logger.debug("Remote DTMF listener not synced: no running event loop")
+            return
+
+        manager = self.asterisk_manager
+        hosts = (
+            manager.remote_hosts_in_use()
+            if manager is not None and self.config.skydescribe.enabled
+            else []
+        )
+        listener = self.remote_describe_listener
+        if listener is not None and (not hosts or listener.manager is not manager):
+            self._track_background_task(listener.stop())
+            listener = self.remote_describe_listener = None
+        if not hosts or manager is None:
+            return
+        if listener is None:
+            listener = RemoteDescribeListener(manager, RemoteDescribeService(self).handle)
+            self.remote_describe_listener = listener
+        listener.sync(hosts)
+
     def _schedule_notification_manager_reload(self) -> None:
         """Schedule async notification manager reload from sync config apply."""
         try:
@@ -2250,6 +2288,7 @@ class SkywarnPlusApplication(AnnouncementTrackingMixin, GeoHazardAnnouncerMixin)
                 self.asterisk_manager.delivery_observer = self._record_node_delivery
             except Exception as exc:
                 logger.warning("Failed to initialize Asterisk manager on config reload: %s", exc)
+        self._sync_remote_describe_listener()
         if self.tail_message_manager:
             self.tail_message_manager.alert_config = config.alerts
             self.tail_message_manager.filtering_config = config.filtering

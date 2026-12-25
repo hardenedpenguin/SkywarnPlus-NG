@@ -19,6 +19,15 @@ skywarnplus-ng (2.0.0-1) unstable; urgency=medium
   * Remote asset sync is cache-safe: caches are invalidated before remote
     changes, on reconnect or agent change, and after a TTL; incomplete tail
     renders are retried; remote cleanup also runs when no counties are active.
+  * DTMF SkyDescribe (841-849) works on remote nodes: app_rpt queues a request
+    with the new describe-request helper, the central server collects it over
+    the existing SSH connection (agent command "wait-request"), describes the
+    Nth alert active for that node's areas and plays it only on that node.
+    skywarnplus-ng-remote writes skydescribe.conf for its nodes
+    (skywarnplus-remote-dtmf-conf) and creates /var/lib/skywarnplus-remote/
+    requests. The local "skywarnplus-ng describe" command no longer sends
+    remote node numbers to the local Asterisk. Remote hosts need the matching
+    skywarnplus-ng-remote; older agents keep working for alerts only.
   * skycontrol is now a proper package entry point (cli/ is a package).
     "skycontrol hosts pubkey" refuses to run as root.
   * Release tooling: CI verifies the remote package; the architecture-

@@ -16,6 +16,7 @@ Run **one central `skywarnplus-ng` instance** (on an ASL3 host or a standalone D
    - Locks the central SSH public key in `/var/lib/skywarnplus-remote/.ssh/authorized_keys` with `command="/usr/libexec/skywarnplus-remote/agent",restrict`. These per-key options (not an account-wide shell restriction) confine the central host to the agent: no interactive shell, no port/agent/X11 forwarding, no PTY.
    - Keeps `/var/lib/skywarnplus-remote` owned by `root` (`0755`) so the agent account cannot swap its entries for symlinks that root-run tools would follow. Only the asset directories `alerts`, `tail`, `tones`, and `id` are owned by `skywarn`; `.ssh` is `root:skywarn` `0750` and `authorized_keys` is `root:skywarn` `0640`, so the agent can read but not change its own authorized keys. Upgrades from earlier releases migrate this layout and replace any symlink found in those locations.
    - Grants `skywarn` a single root-owned `sudoers` rule (`NOPASSWD` as `asterisk`) to `/usr/libexec/skywarnplus-remote/asterisk-ctl`, which accepts only validated `rpt` commands (`localnodes`, `show`, `localplay`, `playback`, `stop`) and verified asset installs into directories permitted in `/etc/skywarnplus-remote/agent.conf`.
+   - Queues DTMF SkyDescribe requests in `/var/lib/skywarnplus-remote/requests` (`skywarn:asterisk`, mode `1770`: app_rpt can add requests, no other local user can read or add them) and hands them to the central server through the agent's `wait-request` command. See [Remote SkyDescribe](#remote-skydescribe-dtmf-841849).
 
 ---
 
@@ -214,7 +215,38 @@ When you change `tail_dir`, `tone_dir`, or `id_dir`, also update the matching ce
 
 ## Remote SkyDescribe (DTMF 841–849)
 
-On a remote ASL3 host, configure your `rpt.conf` DTMF function lines to request on-demand alert descriptions over SSH or HTTP from the central server, or trigger announcements via the central API. Voice alerts, retries, quiet-hours hold/release, tail messages, courtesy tones, and ID swaps all work automatically without extra dialplan rules.
+DTMF **841–849** on a remote node describe active alerts **1–9** on the air, exactly as on a local node. The central server does the work (text-to-speech, choosing the alert) and plays the result back **only on the node that received the DTMF**.
+
+### How it works
+
+1. app_rpt runs `/usr/libexec/skywarnplus-remote/describe-request <node> <1-9>` (as `asterisk`) for the DTMF code. It only accepts a node number and an index, writes a small file into `/var/lib/skywarnplus-remote/requests`, and exits.
+2. The central server keeps one `wait-request` call open to each remote host over the **existing SSH connection**, so nothing new is exposed: the remote host holds no credentials for the central server and the central server needs no open port. A request arrives in about a second.
+3. The central server picks the Nth alert among those **active for that node's own areas** (its counties, or its GPS forecast zone), renders the audio, uploads it, and plays it with the node's `playback_mode`.
+
+Alert numbers follow the dashboard order of active alerts, grouped by alert type (two Tornado Warnings count as one entry, as with the local `describe` command). Pressing the same code again within a few seconds is treated as one request, and requests that sat on the remote host for more than two minutes are ignored.
+
+### Setup
+
+DTMF setup is automatic when you install or upgrade `skywarnplus-ng-remote` and Asterisk is running: the package writes `/etc/asterisk/custom/rpt/skydescribe.conf` for every node in `rpt localnodes`. If Asterisk was not running, or you add a node later:
+
+```bash
+sudo skywarnplus-remote-dtmf-conf             # nodes from 'rpt localnodes'
+sudo skywarnplus-remote-dtmf-conf --node 546054 --node 546055
+sudo skywarnplus-remote-dtmf-conf --show      # print instead of writing
+```
+
+The tool replaces a `skydescribe.conf` only if it wrote it (or the central package's older version of it); otherwise it leaves the file alone unless you pass `--force`.
+
+Then enable SkyDescribe for the node as you would on a local node (the ASL menu lists **skydescribe**), or include the template in the node's functions stanza:
+
+- **One node on the host:** the file defines the standard `[functions-skydescribe](!)` template.
+- **Several nodes on the host:** the node number is part of each command, so the file defines `[functions-skydescribe-<node>](!)` per node; make each node's functions stanza inherit its own template, for example `[functions-546054](functions-skydescribe-546054)`.
+
+Reload app_rpt (`sudo asterisk -rx "module reload app_rpt.so"`) afterward. The central server needs **no configuration**: it listens on every host that has nodes, as long as `skydescribe.enabled` is true (the default).
+
+> **Upgrade both sides.** The central server must be running a release that includes this feature, and each remote host needs the matching `skywarnplus-ng-remote`. A remote with an older agent keeps receiving alerts normally; the central log shows one warning (`its skywarnplus-ng-remote is too old for DTMF SkyDescribe`) and it checks that host again every ten minutes, so DTMF starts working soon after you upgrade the remote.
+
+Voice alerts, retries, quiet-hours hold/release, tail messages, courtesy tones, and ID swaps all work automatically without extra dialplan rules.
 
 ---
 
@@ -225,4 +257,6 @@ On a remote ASL3 host, configure your `rpt.conf` DTMF function lines to request 
 | `Permission denied (publickey)` | Run `skycontrol hosts pubkey` on central and execute the `sudo skywarnplus-remote-authorize '...'` command on the remote host. |
 | `Host key verification failed` | Remote host was reinstalled or its SSH host key changed. Remove the stale entry from `<data_dir>/ssh/known_hosts` (typically `/var/lib/skywarnplus-ng/data/ssh/known_hosts`) and re-test. |
 | `Node(s) [546054] are not hosted on uno` | `asterisk -rx "rpt localnodes"` on `uno` did not list `546054`. Verify `rpt.conf` and `systemctl status asterisk` on `uno`. |
+| DTMF 841–849 does nothing on a remote node | 1) On the remote: `sudo -u asterisk /usr/libexec/skywarnplus-remote/describe-request <node> 1` should exit 0 and `ls /var/lib/skywarnplus-remote/requests` should show a file that disappears within seconds (if it stays, the central server is not collecting). 2) `skydescribe.conf` missing or not enabled for the node, or app_rpt not reloaded: re-run `sudo skywarnplus-remote-dtmf-conf`. 3) Central log says the remote agent is `too old`: upgrade `skywarnplus-ng-remote`. 4) Central log says `not a node configured on that host`: the node must be listed under `asterisk.nodes` with the right `host:`. |
+| `describe-request: ... does not exist` | `/var/lib/skywarnplus-remote/requests` is missing; reinstall or upgrade `skywarnplus-ng-remote` (its install script creates it). |
 | `destination ... is outside permitted tail_dir` | Update `tail_message_targets` / `targets` to use `/var/lib/skywarnplus-remote/{tail,tones,id}`, or allow your custom directory in root-owned `/etc/skywarnplus-remote/agent.conf` on the remote host. |

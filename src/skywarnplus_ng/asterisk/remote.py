@@ -41,6 +41,8 @@ REMOTE_ASSET_CACHE_SECONDS = 900.0
 # Seconds allowed for a command after the SSH connection is up.
 REMOTE_COMMAND_TIMEOUT_SECONDS = 30.0
 REMOTE_UPLOAD_TIMEOUT_SECONDS = 120.0
+# Seconds the agent holds a ``wait-request`` call open before answering with no requests.
+REMOTE_REQUEST_WAIT_SECONDS = 25.0
 
 # Unix socket paths are limited to 108 bytes; %C expands to 40 hex characters.
 _MAX_CONTROL_DIR_LENGTH = 100 - len("/ctl-") - 40
@@ -444,6 +446,30 @@ class RemoteHostClient:
             self.forget_upload(remote_name)
             remote_name = await self.upload_alert(audio_path)
             return await self.play(node_number, remote_name, mode)
+
+    async def wait_requests(
+        self, wait_seconds: float = REMOTE_REQUEST_WAIT_SECONDS
+    ) -> list[dict[str, Any]]:
+        """
+        Wait for DTMF SkyDescribe requests queued on the host (long poll).
+
+        Returns a list of ``{"node", "index", "age_seconds", "id"}`` dicts, empty when none
+        arrived within ``wait_seconds``.
+
+        Raises:
+            RemoteHostError: SSH failed, or the agent is too old to know ``wait-request``
+                (``code`` ``"usage"`` and ``"unknown command"`` in the message).
+        """
+        seconds = max(0, int(wait_seconds))
+        reply = await self.call(
+            "wait-request",
+            str(seconds),
+            timeout=seconds + REMOTE_COMMAND_TIMEOUT_SECONDS,
+        )
+        requests = reply.get("requests")
+        if not isinstance(requests, list):
+            return []
+        return [item for item in requests if isinstance(item, dict)]
 
     async def stop(self, node_number: int) -> dict[str, Any]:
         """``rpt stop <node>`` on the remote host."""

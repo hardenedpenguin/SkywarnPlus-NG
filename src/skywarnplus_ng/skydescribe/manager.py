@@ -420,6 +420,7 @@ class SkyDescribeManager:
         last_alerts: OrderedDict,
         asterisk_nodes: list[int] | None = None,
         use_describe_wav: bool = True,
+        output_path: Path | None = None,
     ) -> Path | None:
         """
         Generate description audio by index or title, matching the original SkyDescribe.py behavior.
@@ -429,6 +430,8 @@ class SkyDescribeManager:
             last_alerts: OrderedDict of alert title -> list of alert data (from state)
             asterisk_nodes: List of Asterisk node numbers to play audio on (optional)
             use_describe_wav: If True, use describe.wav as output filename (default: True)
+            output_path: Explicit output file; overrides ``use_describe_wav`` (used when
+                several requests can run at once, so they do not overwrite each other)
 
         Returns:
             Path to the generated audio file, or None if generation failed
@@ -522,11 +525,12 @@ class SkyDescribeManager:
         # Determine output path
         # Use correct extension based on configured output format
         output_ext = self.audio_manager.config.tts.output_format
-        if use_describe_wav:
-            output_path = self.descriptions_dir / f"describe.{output_ext}"
-        else:
-            timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-            output_path = self.descriptions_dir / f"describe_{timestamp}.{output_ext}"
+        if output_path is None:
+            if use_describe_wav:
+                output_path = self.descriptions_dir / f"describe.{output_ext}"
+            else:
+                timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+                output_path = self.descriptions_dir / f"describe_{timestamp}.{output_ext}"
 
         # Generate audio using configured TTS engine
         audio_file: Path | None = self.audio_manager.tts_engine.synthesize(description, output_path)

@@ -101,7 +101,7 @@ sudo -u asterisk /var/lib/skywarnplus-ng/venv/bin/skycontrol hosts test
 Notes:
 
 - The central package still depends on `asl3-asterisk` (it is not required to be running a node when every node has a `host:`).
-- If you already run SkywarnPlus-NG on a node that you now want to control centrally, remove it there (`sudo apt purge skywarnplus-ng`), install `skywarnplus-ng-remote` instead, and take over that node's counties/GPS settings on the central server. Remove the SkyDescribe `functions-skydescribe` include from that node's `rpt.conf` if it was added by the old package.
+- If you already run SkywarnPlus-NG on a node that you now want to control centrally, remove it there (`sudo apt purge skywarnplus-ng`), install `skywarnplus-ng-remote` instead, and take over that node's counties/GPS settings on the central server. The remote package writes its own `skydescribe.conf`, so DTMF 841–849 keeps working on that node (the central server answers, see [docs/remote-nodes.md](docs/remote-nodes.md#remote-skydescribe-dtmf-841849)); keep the existing `functions-skydescribe` include in that node's `rpt.conf`.
 - Full guide (SSH setup, per-host GPS, remote tail/CT/ID, troubleshooting): **[docs/remote-nodes.md](docs/remote-nodes.md)**.
 
 ## After install
@@ -238,7 +238,7 @@ The dashboard URL is **`http://<host>/skywarnplus-ng/`** — no port in the path
 
 ## DTMF
 
-**SkyDescribe:** codes **841–849** describe active alerts 1–9. Enable the menu paths on your node; DTMF only works for **currently active** alerts.
+**SkyDescribe:** codes **841–849** describe active alerts 1–9. Enable the menu paths on your node; DTMF only works for **currently active** alerts. On **remote ASL3 nodes** the same codes work too: the central server answers over SSH and plays the description only on the node that asked, using that node's own alerts.
 
 ## Troubleshooting
 

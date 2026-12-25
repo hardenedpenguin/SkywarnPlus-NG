@@ -18,6 +18,8 @@ Commands::
     put-asset <tail|tone|id> <dest>
                                  write stdin into the permitted asset directory
     rm-tail [dest]               remove tail message file(s) from permitted tail_dir
+    wait-request [seconds]       wait for DTMF SkyDescribe requests queued by describe-request
+                                 and return (and delete) them: {"requests": [...]}
 """
 
 import configparser
@@ -35,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
-from . import __version__, safefs
+from . import __version__, describe_queue, safefs
 from .paths import (
     AGENT_CONF_PATH,
     ALERT_NAME_RE,
@@ -48,11 +50,15 @@ from .paths import (
     DEFAULT_TONE_DIR,
     NODE_RE,
     PLAYBACK_MODES,
+    REQUESTS_DIR,
 )
 
 DEFAULT_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 DEFAULT_RETENTION_SECONDS = 2 * 3600
 CTL_TIMEOUT_SECONDS = 20
+DEFAULT_WAIT_SECONDS = 25
+MAX_WAIT_SECONDS = 55
+WAIT_POLL_SECONDS = 0.5
 WAV_RATES = (8000, 16000)
 GSM_FRAME_BYTES = 33
 
@@ -100,6 +106,7 @@ class AgentSettings:
     tail_dir: Path = field(default_factory=lambda: Path(DEFAULT_TAIL_DIR))
     tone_dir: Path = field(default_factory=lambda: Path(DEFAULT_TONE_DIR))
     id_dir: Path = field(default_factory=lambda: Path(DEFAULT_ID_DIR))
+    requests_dir: Path = field(default_factory=lambda: Path(REQUESTS_DIR))
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES
     retention_seconds: int = DEFAULT_RETENTION_SECONDS
 
@@ -182,9 +189,13 @@ class Agent:
         self,
         settings: AgentSettings | None = None,
         ctl: CtlRunner = run_asterisk_ctl,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self.settings = settings or AgentSettings()
         self.ctl = ctl
+        self._sleep = sleep
+        self._clock = clock
 
     def handle(self, command_line: str, stdin: BinaryIO) -> dict[str, Any]:
         try:
@@ -203,6 +214,7 @@ class Agent:
             "stop": self.stop,
             "put-asset": self.put_asset,
             "rm-tail": self.rm_tail,
+            "wait-request": self.wait_request,
         }
         handler = handlers.get(verb)
         if handler is None:
@@ -393,6 +405,22 @@ class Agent:
             reply = self._ctl("rm-tail")
             removed = [line for line in reply["stdout"].splitlines() if line.strip()]
             return {"removed": removed}
+
+    def wait_request(self, rest: list[str], stdin: BinaryIO) -> dict[str, Any]:
+        """Return DTMF requests queued by ``describe-request``, waiting up to ``seconds``."""
+        if len(rest) > 1:
+            raise AgentError("usage: wait-request [seconds]", "usage")
+        wait = DEFAULT_WAIT_SECONDS
+        if rest:
+            if not rest[0].isascii() or not rest[0].isdigit() or int(rest[0]) > MAX_WAIT_SECONDS:
+                raise AgentError(f"usage: wait-request [seconds 0-{MAX_WAIT_SECONDS}]", "usage")
+            wait = int(rest[0])
+        deadline = self._clock() + wait
+        while True:
+            requests = describe_queue.take_requests(self.settings.requests_dir)
+            if requests or self._clock() >= deadline:
+                return {"requests": requests}
+            self._sleep(min(WAIT_POLL_SECONDS, max(0.0, deadline - self._clock())))
 
     def _remove_all_tail(self) -> list[str]:
         tail_dir = self.settings.tail_dir

@@ -166,8 +166,17 @@ async def handle_describe_command(config_path=None, index_or_title=None):
             max_words=config.skydescribe.max_words,
         )
 
-        # Get asterisk node numbers (list of ints) for playback
-        asterisk_nodes = config.asterisk.get_nodes_list() if config.asterisk.enabled else None
+        # Nodes on this machine's Asterisk only. Nodes with a ``host:`` live on a remote ASL3
+        # machine; their DTMF requests are served by the running service over SSH, and
+        # ``rpt localplay`` here would be silently ignored for them.
+        asterisk_nodes = None
+        if config.asterisk.enabled:
+            asterisk_nodes = [
+                number
+                for number in config.asterisk.get_nodes_list()
+                if (node_config := config.asterisk.get_node_config(number)) is None
+                or node_config.host is None
+            ]
 
         # Call describe_by_index_or_title
         audio_file = describe_manager.describe_by_index_or_title(

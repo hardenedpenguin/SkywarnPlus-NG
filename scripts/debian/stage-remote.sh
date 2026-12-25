@@ -33,7 +33,9 @@ EOF
 
 write_entry_point /usr/libexec/skywarnplus-remote/agent agent
 write_entry_point /usr/libexec/skywarnplus-remote/asterisk-ctl asterisk_ctl
+write_entry_point /usr/libexec/skywarnplus-remote/describe-request describe_request
 write_entry_point /usr/sbin/skywarnplus-remote-authorize authorize
+write_entry_point /usr/sbin/skywarnplus-remote-dtmf-conf dtmf_conf
 
 install -d -m 755 "${PKG_DIR}/etc/skywarnplus-remote"
 install -m 644 "${PROJECT_ROOT}/config/remote/agent.conf" "${PKG_DIR}/etc/skywarnplus-remote/agent.conf"
