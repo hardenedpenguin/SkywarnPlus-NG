@@ -20,7 +20,7 @@ AllStar Link 3 supports **Debian 12 Bookworm** and **Debian 13 Trixie**. Each re
 | `*.deb12_*` | Bookworm (12) | 3.11 / `libpython3.11` | Raspberry Pi / nodes on Bookworm |
 | `*.deb13_*` | Trixie (13) | 3.13 / `libpython3.13` | Nodes on Trixie |
 
-Example filenames: `skywarnplus-ng_2.0.1-1.deb12_arm64.deb`, `skywarnplus-ng_2.0.1-1.deb13_amd64.deb`.
+Example filenames: `skywarnplus-ng_2.0.2-1.deb12_arm64.deb`, `skywarnplus-ng_2.0.2-1.deb13_amd64.deb`.
 
 For **remote ASL3 nodes** controlled by a central `skywarnplus-ng` server over SSH, install the companion architecture-independent **`skywarnplus-ng-remote`** package (`skywarnplus-ng-remote_*_all.deb` or `sudo apt install skywarnplus-ng-remote`) on the remote node instead of the full application — see **[docs/remote-nodes.md](remote-nodes.md)**.
 
