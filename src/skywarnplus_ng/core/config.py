@@ -5,8 +5,9 @@ Configuration management for SkywarnPlus-NG.
 import logging
 import math
 import os
+import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -77,6 +78,15 @@ class CourtesyToneConfig(BaseModel):
         default_factory=list,
         description="List of alert events that trigger WX mode (glob patterns supported)",
     )
+    targets: dict[str, Path] = Field(
+        default_factory=dict,
+        description="Optional remote host -> remote tone directory map for pushing WX courtesy tones",
+    )
+
+    @field_validator("targets", mode="before")
+    @classmethod
+    def _null_targets_to_empty(cls, value: Any) -> Any:
+        return {} if value is None else value
 
 
 class IDChangeConfig(BaseModel):
@@ -91,6 +101,101 @@ class IDChangeConfig(BaseModel):
         default_factory=list,
         description="List of alert events that trigger WX mode (glob patterns supported)",
     )
+    targets: dict[str, Path] = Field(
+        default_factory=dict,
+        description="Optional remote host -> remote ID directory map for pushing WX/Normal IDs",
+    )
+
+    @field_validator("targets", mode="before")
+    @classmethod
+    def _null_targets_to_empty(cls, value: Any) -> Any:
+        return {} if value is None else value
+
+
+REMOTE_HOST_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+_SSH_ADDRESS_PATTERN = re.compile(r"^[A-Za-z0-9.:%_\[\]-]+$")
+_SSH_USER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
+
+
+class RemoteGpsdConfig(BaseModel):
+    """gpsd attached to a remote host (used by position-controlled nodes on that host)."""
+
+    enabled: bool = Field(False, description="Read GPS fixes from this host's gpsd")
+    host: str | None = Field(
+        None, description="gpsd host; defaults to the remote host's address when unset"
+    )
+    port: int = Field(2947, ge=1, le=65535, description="gpsd JSON port")
+    stale_seconds: int | None = Field(
+        None, ge=60, description="Override gpsd.stale_seconds for this host"
+    )
+    min_accuracy_meters: float | None = Field(
+        None, description="Override gpsd.min_accuracy_meters for this host"
+    )
+    hysteresis_polls: int | None = Field(
+        None, ge=1, description="Override gpsd.hysteresis_polls for this host"
+    )
+    connect_timeout_seconds: int | None = Field(
+        None, ge=1, description="Override gpsd.connect_timeout_seconds for this host"
+    )
+    static_lat: float | None = Field(
+        None, ge=-90.0, le=90.0, description="Optional static latitude fallback for this host"
+    )
+    static_lon: float | None = Field(
+        None, ge=-180.0, le=180.0, description="Optional static longitude fallback for this host"
+    )
+
+    @field_validator(
+        "host",
+        "stale_seconds",
+        "min_accuracy_meters",
+        "hysteresis_polls",
+        "connect_timeout_seconds",
+        "static_lat",
+        "static_lon",
+        mode="before",
+    )
+    @classmethod
+    def _blank_optional_to_none(cls, value: Any) -> Any:
+        return _empty_str_to_none(value)
+
+
+class RemoteHostConfig(BaseModel):
+    """Remote ASL3 host reached over SSH (runs the skywarnplus-ng-remote agent)."""
+
+    address: str = Field(..., description="Hostname or IP address of the remote node")
+    port: int = Field(22, ge=1, le=65535, description="SSH port")
+    user: str = Field("skywarn", description="SSH user created by skywarnplus-ng-remote")
+    ssh_key: Path | None = Field(
+        None,
+        description="Private key; defaults to <data_dir>/ssh/id_ed25519 (generated on first use)",
+    )
+    strict_host_key_checking: Literal["accept-new", "yes"] = Field(
+        "accept-new",
+        description="'accept-new' trusts the first host key seen; 'yes' requires it in known_hosts",
+    )
+    connect_timeout_seconds: int = Field(10, ge=1, le=120, description="SSH connect timeout")
+    gpsd: RemoteGpsdConfig | None = Field(None, description="Optional gpsd on this host")
+
+    @field_validator("address")
+    @classmethod
+    def _validate_address(cls, value: str) -> str:
+        value = value.strip()
+        if not value or value.startswith("-") or not _SSH_ADDRESS_PATTERN.match(value):
+            raise ValueError(f"Invalid remote host address: {value!r}")
+        return value
+
+    @field_validator("user")
+    @classmethod
+    def _validate_user(cls, value: str) -> str:
+        value = value.strip()
+        if not _SSH_USER_PATTERN.match(value):
+            raise ValueError(f"Invalid SSH user: {value!r}")
+        return value
+
+    @field_validator("ssh_key", mode="before")
+    @classmethod
+    def _blank_key_to_none(cls, value: Any) -> Any:
+        return _empty_str_to_none(value)
 
 
 class NodeConfig(BaseModel):
@@ -110,6 +215,29 @@ class NodeConfig(BaseModel):
         description="When true (requires gps_controlled), use GPS county only; no static fallback when GPS is inactive. "
         "Also implied when gps_controlled is true and counties is empty or omitted.",
     )
+    host: str | None = Field(
+        None,
+        description="Name of an entry under 'hosts' when the node runs on a remote ASL3 "
+        "machine; omit for a node on this machine's Asterisk",
+    )
+    playback_mode: Literal["local", "global"] | None = Field(
+        None, description="Overrides asterisk.playback_mode for this node"
+    )
+
+    @field_validator("host", mode="before")
+    @classmethod
+    def _blank_host_to_none(cls, value: Any) -> Any:
+        value = _empty_str_to_none(value)
+        # The dashboard form turns all-digit strings into numbers.
+        if isinstance(value, int) and not isinstance(value, bool):
+            value = str(value)
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("playback_mode", mode="before")
+    @classmethod
+    def _normalize_playback_mode(cls, value: Any) -> Any:
+        value = _empty_str_to_none(value)
+        return value.strip().lower() if isinstance(value, str) else value
 
 
 class GpsdConfig(BaseModel):
@@ -186,6 +314,18 @@ class AsteriskConfig(BaseModel):
         if node_config and node_config.counties:
             return node_config.counties
         return None
+
+    def get_host_for_node(self, node_number: int) -> str | None:
+        """Get remote host name for a node, or None when hosted locally."""
+        node_config = self.get_node_config(node_number)
+        return node_config.host if node_config is not None else None
+
+    def get_playback_mode_for_node(self, node_number: int) -> str:
+        """Effective playback mode ('local' or 'global') for a node."""
+        node_config = self.get_node_config(node_number)
+        mode = node_config.playback_mode if node_config is not None else None
+        effective = mode or self.playback_mode or "local"
+        return "global" if str(effective).lower() == "global" else "local"
 
 
 class TTSConfig(BaseModel):
@@ -343,6 +483,10 @@ class AlertConfig(BaseModel):
         None,
         description="Path for tail message file (default: /var/lib/skywarnplus-ng/data/wx-tail.wav)",
     )
+    tail_message_targets: dict[str, Path] = Field(
+        default_factory=dict,
+        description="Optional remote host -> remote tail message file path map",
+    )
     tail_message_suffix: str | None = Field(
         None, description="Optional suffix audio file to append to tail message"
     )
@@ -371,6 +515,11 @@ class AlertConfig(BaseModel):
         le=240,
         description="Suppress re-announcing the same event+counties within this many minutes (0=off)",
     )
+
+    @field_validator("tail_message_targets", mode="before")
+    @classmethod
+    def _null_tail_targets_to_empty(cls, value: Any) -> Any:
+        return {} if value is None else value
 
 
 def _migrate_legacy_geo_hazard_position(yaml_data: dict) -> None:
@@ -1053,6 +1202,10 @@ class AppConfig(BaseSettings):
     tsunami: TsunamiConfig = Field(default_factory=TsunamiConfig)
     space_weather: SpaceWeatherConfig = Field(default_factory=SpaceWeatherConfig)
     volcano: VolcanoConfig = Field(default_factory=VolcanoConfig)
+    hosts: dict[str, RemoteHostConfig] = Field(
+        default_factory=dict,
+        description="Remote ASL3 hosts (by name) that nodes can reference with 'host:'",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -1060,6 +1213,41 @@ class AppConfig(BaseSettings):
         if isinstance(data, dict):
             _migrate_legacy_geo_hazard_position(data)
         return data
+
+    @field_validator("hosts", mode="before")
+    @classmethod
+    def _null_hosts_to_empty(cls, value: Any) -> Any:
+        return {} if value is None else value
+
+    @model_validator(mode="after")
+    def _validate_remote_hosts(self) -> "AppConfig":
+        for name in self.hosts:
+            if not REMOTE_HOST_NAME_PATTERN.match(name):
+                raise ValueError(
+                    f"Invalid host name {name!r} under 'hosts' (use letters, digits, '_' or '-')"
+                )
+        for node in self.asterisk.nodes:
+            if isinstance(node, NodeConfig) and node.host is not None:
+                if node.host not in self.hosts:
+                    raise ValueError(
+                        f"Node {node.number} references host {node.host!r}, "
+                        "which is not defined under 'hosts'"
+                    )
+        target_maps = (
+            ("alerts.tail_message_targets", self.alerts.tail_message_targets),
+            ("asterisk.courtesy_tones.targets", self.asterisk.courtesy_tones.targets),
+            ("asterisk.id_change.targets", self.asterisk.id_change.targets),
+        )
+        for label, target_map in target_maps:
+            for host_name, remote_path in target_map.items():
+                if host_name not in self.hosts:
+                    raise ValueError(
+                        f"{label} references host {host_name!r}, which is not defined under 'hosts'"
+                    )
+                path_str = str(remote_path).strip()
+                if not path_str or ".." in Path(path_str).parts:
+                    raise ValueError(f"Invalid remote target path in {label}: {remote_path!r}")
+        return self
 
     @classmethod
     def from_yaml(cls, config_path=None) -> "AppConfig":
@@ -1199,23 +1387,27 @@ class AppConfig(BaseSettings):
             )
 
         # Check for node configurations referencing invalid counties
-        gps_controlled_nodes: list[int] = []
+        gps_controlled_nodes: list[tuple[int, str | None]] = []
         for node in self.asterisk.nodes:
             node_number = None
             node_counties = None
             gps_controlled = False
             gps_only = False
+            node_host: str | None = None
 
             if isinstance(node, NodeConfig):
                 node_number = node.number
                 node_counties = node.counties
                 gps_controlled = node.gps_controlled
                 gps_only = node.gps_only
+                node_host = node.host
             elif isinstance(node, dict):
                 node_number = node.get("number", "unknown")
                 node_counties = node.get("counties")
                 gps_controlled = bool(node.get("gps_controlled", False))
                 gps_only = bool(node.get("gps_only", False))
+                raw_host = node.get("host")
+                node_host = str(raw_host).strip() if raw_host else None
 
             if gps_only and not gps_controlled:
                 warnings.append(f"Node {node_number} has gps_only set but is not gps_controlled")
@@ -1225,7 +1417,7 @@ class AppConfig(BaseSettings):
                 )
 
             if gps_controlled and isinstance(node_number, int):
-                gps_controlled_nodes.append(node_number)
+                gps_controlled_nodes.append((node_number, node_host))
 
             if node_counties:
                 # Check for invalid county codes
@@ -1245,23 +1437,41 @@ class AppConfig(BaseSettings):
                         f"Node {node_number} monitors disabled counties: {', '.join(sorted(disabled_counties))}"
                     )
 
-        if len(gps_controlled_nodes) > 1:
-            warnings.append(
-                "Multiple nodes are marked gps_controlled; only one GPS-controlled node is supported: "
-                + ", ".join(str(n) for n in sorted(gps_controlled_nodes))
+        local_has_static = (
+            self.geo_hazard_position.static_lat is not None
+            and self.geo_hazard_position.static_lon is not None
+        )
+        local_gps_nodes: list[int] = []
+        hosts_with_gps_nodes: set[str] = set()
+        for node_num, node_host in gps_controlled_nodes:
+            host_cfg = self.hosts.get(node_host) if node_host else None
+            host_gps = host_cfg.gpsd if host_cfg is not None else None
+            host_has_static = bool(
+                host_gps is not None
+                and host_gps.static_lat is not None
+                and host_gps.static_lon is not None
             )
-        if self.gpsd.enabled and not gps_controlled_nodes:
-            warnings.append("gpsd is enabled but no node is marked gps_controlled")
-        if gps_controlled_nodes and not self.gpsd.enabled:
-            has_static = (
-                self.geo_hazard_position.static_lat is not None
-                and self.geo_hazard_position.static_lon is not None
-            )
-            if not has_static:
+            if host_gps is not None and (host_gps.enabled or host_has_static):
+                if node_host is not None:
+                    hosts_with_gps_nodes.add(node_host)
+            else:
+                local_gps_nodes.append(node_num)
+                if not self.gpsd.enabled and not local_has_static:
+                    warnings.append(
+                        f"Node {node_num} is gps_controlled but gpsd.enabled is false and "
+                        "no static lat/lon is set under geo_hazard_position"
+                    )
+
+        if self.gpsd.enabled and not local_gps_nodes:
+            warnings.append("gpsd is enabled but no node uses the local gpsd source")
+        for host_name, host_cfg in sorted(self.hosts.items()):
+            if (
+                host_cfg.gpsd is not None
+                and host_cfg.gpsd.enabled
+                and host_name not in hosts_with_gps_nodes
+            ):
                 warnings.append(
-                    f"Node(s) {', '.join(str(n) for n in sorted(gps_controlled_nodes))} "
-                    "are gps_controlled but gpsd.enabled is false and no static lat/lon is set "
-                    "under geo_hazard_position"
+                    f"hosts.{host_name}.gpsd is enabled but no gps_controlled node uses host {host_name!r}"
                 )
 
         return warnings

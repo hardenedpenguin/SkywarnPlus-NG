@@ -4,6 +4,7 @@ from .api_alerts import AlertsApiMixin
 from .api_config import ConfigApiMixin
 from .api_database import DatabaseApiMixin
 from .api_health_logs import HealthLogsApiMixin
+from .api_hosts import HostsApiMixin
 from .api_metrics import MetricsApiMixin
 from .api_notifications import NotificationsApiMixin
 from .api_status import StatusApiMixin
@@ -18,6 +19,7 @@ __all__ = [
     "ConfigApiMixin",
     "DatabaseApiMixin",
     "HealthLogsApiMixin",
+    "HostsApiMixin",
     "MetricsApiMixin",
     "NotificationsApiMixin",
     "PageHandlersMixin",

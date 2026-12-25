@@ -278,6 +278,43 @@
             </div>
 
             <div class="card mt-6">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+                    <div>
+                        <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Remote ASL3 Hosts (SSH)</h3>
+                        <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                            Deliver voice alerts, tail messages, courtesy tones, and ID swaps to remote ASL3 systems running <code>skywarnplus-ng-remote</code> over SSH.
+                        </p>
+                    </div>
+                    <button type="button" onclick="loadRemoteSshKey()" class="btn-secondary text-sm">
+                        Show SSH Authorize Command
+                    </button>
+                </div>
+
+                <div id="remote-ssh-key-panel" class="hidden mb-4 p-4 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-900/20">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                        <p class="text-xs font-semibold text-blue-900 dark:text-blue-100">
+                            Run this command on each remote ASL3 host after installing <code>skywarnplus-ng-remote</code>:
+                        </p>
+                        <button type="button" onclick="copyRemoteAuthorizeCommand()" class="btn-secondary text-xs py-1 px-2">
+                            Copy Command
+                        </button>
+                    </div>
+                    <pre id="remote-authorize-cmd" class="text-xs font-mono p-2.5 rounded bg-white dark:bg-gray-900 border border-blue-200 dark:border-blue-800 overflow-x-auto text-gray-800 dark:text-gray-200 select-all"></pre>
+                </div>
+
+                <div id="remote-hosts-container" class="space-y-4">
+                    <!-- Remote hosts dynamically populated -->
+                </div>
+
+                <button type="button" onclick="addRemoteHost()" class="mt-3 btn-secondary text-sm">
+                    <svg class="w-4 h-4 mr-1" fill="currentColor" viewBox="0 0 20 20">
+                        <path fill-rule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clip-rule="evenodd"></path>
+                    </svg>
+                    Add Remote Host
+                </button>
+            </div>
+
+            <div class="card mt-6">
                 <h3 class="text-lg font-semibold text-gray-900 dark:text-white mb-6">Mobile GPS (gpsd)</h3>
                 <div class="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mb-4">
                     <p class="text-sm text-blue-800 dark:text-blue-200">
@@ -2965,10 +3002,11 @@
         // Counties
         populateCounties(config.counties || []);
 
-        // Asterisk
+        // Asterisk & Remote Hosts
         document.getElementById('asterisk_enabled').checked = config.asterisk?.enabled || false;
         document.getElementById('asterisk_audio_delay').value = config.asterisk?.audio_delay || 0;
         document.getElementById('asterisk_playback_mode').value = config.asterisk?.playback_mode || 'local';
+        populateRemoteHosts(config.hosts || {});
         populateNodes(config.asterisk?.nodes || []);
 
         document.getElementById('gpsd_enabled').checked = config.gpsd?.enabled || false;
@@ -3503,6 +3541,243 @@
         reindexCountyRows();
     }
 
+    // Remote hosts management
+    async function loadRemoteSshKey() {
+        var panel = document.getElementById('remote-ssh-key-panel');
+        var pre = document.getElementById('remote-authorize-cmd');
+        try {
+            var data = await apiCall('/api/hosts/ssh-key', {}, false);
+            if (pre) pre.textContent = data.authorize_command || data.public_key || '';
+            if (panel) panel.classList.remove('hidden');
+        } catch (err) {
+            showNotification(err.message || 'Failed to load SSH public key', 'error');
+        }
+    }
+
+    async function copyRemoteAuthorizeCommand() {
+        var pre = document.getElementById('remote-authorize-cmd');
+        var text = pre ? pre.textContent : '';
+        if (!text) return;
+        try {
+            await navigator.clipboard.writeText(text);
+            showNotification('Authorize command copied to clipboard', 'success');
+        } catch (_) {
+            showNotification('Select and copy the command manually', 'info');
+        }
+    }
+
+    function getConfiguredRemoteHostNames() {
+        var names = [];
+        document.querySelectorAll('#remote-hosts-container .remote-host-row').forEach(function (row) {
+            var inp = row.querySelector('[data-host-field="name"]');
+            var val = inp ? inp.value.trim() : '';
+            if (val && names.indexOf(val) === -1) names.push(val);
+        });
+        if (!names.length && window.currentConfig && window.currentConfig.hosts) {
+            Object.keys(window.currentConfig.hosts).forEach(function (k) {
+                if (k && names.indexOf(k) === -1) names.push(k);
+            });
+        }
+        return names;
+    }
+
+    function refreshNodeHostSelects() {
+        var hostNames = getConfiguredRemoteHostNames();
+        document.querySelectorAll('#nodes-container select[data-node-field="host"]').forEach(function (sel) {
+            var current = sel.value || '';
+            var opts = ['<option value="">Local (this host)</option>'];
+            var seen = {};
+            hostNames.forEach(function (h) {
+                seen[h] = true;
+                opts.push('<option value="' + esc(h) + '"' + (current === h ? ' selected' : '') + '>@' + esc(h) + '</option>');
+            });
+            if (current && !seen[current]) {
+                opts.push('<option value="' + esc(current) + '" selected>@' + esc(current) + '</option>');
+            }
+            sel.innerHTML = opts.join('');
+            sel.value = current;
+        });
+    }
+
+    function populateRemoteHosts(hostsObj) {
+        var container = document.getElementById('remote-hosts-container');
+        if (!container) return;
+        container.innerHTML = '';
+        var entries = hostsObj && typeof hostsObj === 'object' ? Object.entries(hostsObj) : [];
+        entries.forEach(function (pair) {
+            addRemoteHostRow(pair[0], pair[1] || {});
+        });
+    }
+
+    function addRemoteHost() {
+        addRemoteHostRow('', { port: 22, user: 'skywarn', strict_host_key_checking: 'accept-new' });
+        markConfigDirty();
+    }
+
+    function addRemoteHostRow(hostName, hostCfg) {
+        var container = document.getElementById('remote-hosts-container');
+        if (!container) return;
+        var row = document.createElement('div');
+        row.className = 'remote-host-row p-4 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50 dark:bg-gray-800/50';
+        var gpsd = (hostCfg && hostCfg.gpsd) || {};
+        var strictVal = (hostCfg && hostCfg.strict_host_key_checking) || 'accept-new';
+        row.innerHTML = `
+            <div class="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
+                <div>
+                    <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Host ID</label>
+                    <input type="text" data-host-field="name" value="${esc(hostName)}" placeholder="uno"
+                           oninput="refreshNodeHostSelects()"
+                           class="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                </div>
+                <div class="md:col-span-2">
+                    <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Address / Hostname</label>
+                    <input type="text" data-host-field="address" value="${esc(hostCfg?.address || '')}" placeholder="10.44.0.2"
+                           class="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">SSH Port</label>
+                    <input type="number" data-host-field="port" value="${esc(hostCfg?.port ?? 22)}" min="1" max="65535"
+                           class="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">SSH User</label>
+                    <input type="text" data-host-field="user" value="${esc(hostCfg?.user || 'skywarn')}"
+                           class="w-full px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                </div>
+                <div class="flex items-center gap-2 justify-end">
+                    <button type="button" onclick="testRemoteHostRow(this)" class="btn-secondary text-xs py-2 px-3" title="Save first if newly added, then test SSH + localnodes">
+                        Test Host
+                    </button>
+                    <button type="button" onclick="removeRemoteHostRow(this)" class="btn-secondary text-sm py-2 px-2.5" title="Remove remote host">
+                        ✕
+                    </button>
+                </div>
+            </div>
+            <div class="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700 grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+                <div>
+                    <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Host Key Checking</label>
+                    <select data-host-field="strict_host_key_checking"
+                            class="w-full px-2.5 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                        <option value="accept-new" ${strictVal === 'accept-new' ? 'selected' : ''}>accept-new (TOFU)</option>
+                        <option value="yes" ${strictVal === 'yes' ? 'selected' : ''}>yes (strict)</option>
+                    </select>
+                </div>
+                <div class="flex items-center pb-1.5">
+                    <input type="checkbox" data-host-field="gpsd_enabled" ${gpsd.enabled ? 'checked' : ''}
+                           class="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded">
+                    <label class="ml-2 text-xs font-medium text-gray-700 dark:text-gray-300">Host gpsd enabled</label>
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">gpsd Host:Port</label>
+                    <div class="flex gap-1.5">
+                        <input type="text" data-host-field="gpsd_host" value="${esc(gpsd.host || '')}" placeholder="host address"
+                               class="w-2/3 px-2 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                        <input type="number" data-host-field="gpsd_port" value="${esc(gpsd.port ?? 2947)}" min="1" max="65535"
+                               class="w-1/3 px-2 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Static Lat (opt)</label>
+                    <input type="number" step="any" data-host-field="gpsd_static_lat" value="${gpsd.static_lat != null ? esc(gpsd.static_lat) : ''}" placeholder="29.05"
+                           class="w-full px-2 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Static Lon (opt)</label>
+                    <input type="number" step="any" data-host-field="gpsd_static_lon" value="${gpsd.static_lon != null ? esc(gpsd.static_lon) : ''}" placeholder="-95.45"
+                           class="w-full px-2 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                </div>
+            </div>
+            <p data-host-test-result class="hidden mt-2 text-xs"></p>
+        `;
+        container.appendChild(row);
+        refreshNodeHostSelects();
+    }
+
+    function removeRemoteHostRow(btn) {
+        var row = btn.closest('.remote-host-row');
+        if (row) row.remove();
+        refreshNodeHostSelects();
+        markConfigDirty();
+    }
+
+    async function testRemoteHostRow(btn) {
+        var row = btn.closest('.remote-host-row');
+        if (!row) return;
+        var nameInput = row.querySelector('[data-host-field="name"]');
+        var statusEl = row.querySelector('[data-host-test-result]');
+        var hostName = nameInput ? nameInput.value.trim() : '';
+        if (!hostName) {
+            showNotification('Enter a Host ID and save configuration before testing', 'warning');
+            return;
+        }
+        var orig = btn.textContent;
+        try {
+            btn.disabled = true;
+            btn.textContent = 'Testing…';
+            var res = await apiCall('/api/hosts/' + encodeURIComponent(hostName) + '/test', { method: 'POST' }, false);
+            if (statusEl) {
+                statusEl.classList.remove('hidden', 'text-green-700', 'dark:text-green-400', 'text-red-600', 'dark:text-red-400');
+                if (res && res.ok) {
+                    statusEl.classList.add('text-green-700', 'dark:text-green-400');
+                    statusEl.textContent = 'Connected (agent ' + (res.version || 'ok') + ') · localnodes: ' + ((res.local_nodes || []).join(', ') || 'none');
+                } else {
+                    statusEl.classList.add('text-red-600', 'dark:text-red-400');
+                    statusEl.textContent = (res && res.error) || 'Host test failed';
+                }
+            }
+            if (res && res.ok) {
+                showNotification('Host ' + hostName + ' reachable', 'success');
+            } else {
+                showNotification((res && res.error) || ('Host ' + hostName + ' test failed'), 'error');
+            }
+        } catch (err) {
+            if (statusEl) {
+                statusEl.classList.remove('hidden', 'text-green-700', 'dark:text-green-400');
+                statusEl.classList.add('text-red-600', 'dark:text-red-400');
+                statusEl.textContent = (err.message || 'Test failed') + ' (save configuration first if newly added)';
+            }
+        } finally {
+            btn.disabled = false;
+            btn.textContent = orig;
+        }
+    }
+
+    function collectRemoteHostsFromForm() {
+        var out = {};
+        document.querySelectorAll('#remote-hosts-container .remote-host-row').forEach(function (row) {
+            var name = (row.querySelector('[data-host-field="name"]')?.value || '').trim();
+            var address = (row.querySelector('[data-host-field="address"]')?.value || '').trim();
+            if (!name && !address) return;
+            var portRaw = row.querySelector('[data-host-field="port"]')?.value || '22';
+            var user = (row.querySelector('[data-host-field="user"]')?.value || 'skywarn').trim() || 'skywarn';
+            var strict = row.querySelector('[data-host-field="strict_host_key_checking"]')?.value || 'accept-new';
+            var gpsdEnabled = !!row.querySelector('[data-host-field="gpsd_enabled"]')?.checked;
+            var gpsdHostRaw = (row.querySelector('[data-host-field="gpsd_host"]')?.value || '').trim();
+            var gpsdPortRaw = row.querySelector('[data-host-field="gpsd_port"]')?.value || '2947';
+            var staticLatRaw = (row.querySelector('[data-host-field="gpsd_static_lat"]')?.value || '').trim();
+            var staticLonRaw = (row.querySelector('[data-host-field="gpsd_static_lon"]')?.value || '').trim();
+
+            var entry = {
+                address: address,
+                port: parseInt(portRaw, 10) || 22,
+                user: user,
+                strict_host_key_checking: strict,
+            };
+            var hasGpsFields = gpsdEnabled || gpsdHostRaw !== '' || staticLatRaw !== '' || staticLonRaw !== '';
+            if (hasGpsFields || (window.currentConfig?.hosts?.[name]?.gpsd)) {
+                entry.gpsd = {
+                    enabled: gpsdEnabled,
+                    host: gpsdHostRaw || null,
+                    port: parseInt(gpsdPortRaw, 10) || 2947,
+                    static_lat: staticLatRaw === '' ? null : parseFloat(staticLatRaw),
+                    static_lon: staticLonRaw === '' ? null : parseFloat(staticLonRaw),
+                };
+            }
+            out[name] = entry;
+        });
+        return out;
+    }
+
     // Node management
     function populateNodes(nodes) {
         const container = document.getElementById('nodes-container');
@@ -3522,13 +3797,15 @@
     function addNodeRow(node, index) {
         const container = document.getElementById('nodes-container');
         const row = document.createElement('div');
-        row.className = 'mb-4 p-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50 dark:bg-gray-800/50';
+        row.className = 'asterisk-node-row mb-4 p-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-gray-50 dark:bg-gray-800/50';
         
         // Handle both old format (int) and new format (object with number and counties)
         let nodeNumber = '';
         let nodeCounties = null;
         let gpsControlled = false;
         let gpsOnly = false;
+        let nodeHost = '';
+        let nodePlaybackMode = '';
         
         if (typeof node === 'number') {
             nodeNumber = node;
@@ -3538,6 +3815,8 @@
             nodeCounties = node.counties || null;
             gpsControlled = !!node.gps_controlled;
             gpsOnly = !!node.gps_only;
+            nodeHost = node.host || '';
+            nodePlaybackMode = node.playback_mode || '';
         }
         
         // Get available counties from config for the multi-select
@@ -3546,21 +3825,50 @@
             const isSelected = nodeCounties && Array.isArray(nodeCounties) && nodeCounties.includes(c.code);
             return `<option value="${esc(c.code)}" ${isSelected ? 'selected' : ''}>${esc(c.code)} - ${esc(c.name || c.code)}</option>`;
         }).join('');
+
+        const hostNames = getConfiguredRemoteHostNames();
+        const hostOptions = ['<option value="">Local (this host)</option>'];
+        const seenHosts = {};
+        hostNames.forEach(h => {
+            seenHosts[h] = true;
+            hostOptions.push(`<option value="${esc(h)}" ${nodeHost === h ? 'selected' : ''}>@${esc(h)}</option>`);
+        });
+        if (nodeHost && !seenHosts[nodeHost]) {
+            hostOptions.push(`<option value="${esc(nodeHost)}" selected>@${esc(nodeHost)}</option>`);
+        }
         
         row.innerHTML = `
             <div class="flex items-start space-x-3">
-                <div class="flex-shrink-0">
-                    <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Node Number</label>
-                    <input type="number" name="asterisk.nodes[${index}].number" value="${nodeNumber}" min="1" max="999999" 
-                           class="w-32 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100"
-                           placeholder="546050">
+                <div class="flex-shrink-0 w-44 space-y-2">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Node Number</label>
+                        <input type="number" data-node-field="number" name="asterisk.nodes[${index}].number" value="${nodeNumber}" min="1" max="999999" 
+                               class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100"
+                               placeholder="546050">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Target Host</label>
+                        <select data-node-field="host" name="asterisk.nodes[${index}].host"
+                                class="w-full px-2.5 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                            ${hostOptions.join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Playback Mode</label>
+                        <select data-node-field="playback_mode" name="asterisk.nodes[${index}].playback_mode"
+                                class="w-full px-2.5 py-1.5 text-xs border border-gray-300 dark:border-gray-600 rounded-md dark:bg-gray-800 dark:text-gray-100">
+                            <option value="" ${!nodePlaybackMode ? 'selected' : ''}>Inherit default</option>
+                            <option value="local" ${nodePlaybackMode === 'local' ? 'selected' : ''}>Local</option>
+                            <option value="global" ${nodePlaybackMode === 'global' ? 'selected' : ''}>Global</option>
+                        </select>
+                    </div>
                 </div>
                 <div class="flex-grow">
                     <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">
                         Monitored Counties
                         <span class="text-gray-500 font-normal">(leave empty to monitor all)</span>
                     </label>
-                    <select multiple name="asterisk.nodes[${index}].counties" 
+                    <select multiple data-node-field="counties" name="asterisk.nodes[${index}].counties" 
                             class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 dark:bg-gray-800 dark:text-gray-100"
                             style="min-height: 80px;">
                         ${countiesOptions}
@@ -3570,21 +3878,24 @@
                         (fallback only when <em>Position controlled</em> is off, or when it is on but no gpsd/static position is available and <em>Position only</em> is off).
                     </p>
                     <div class="mt-3 flex items-center">
-                        <input type="checkbox" name="asterisk.nodes[${index}].gps_controlled" ${gpsControlled ? 'checked' : ''}
+                        <input type="checkbox" data-node-field="gps_controlled" name="asterisk.nodes[${index}].gps_controlled" ${gpsControlled ? 'checked' : ''}
                                class="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded node-gps-controlled">
                         <label class="ml-2 text-xs font-medium text-gray-700 dark:text-gray-300">
-                            Position controlled (NWS forecast zone from gpsd or Geo Hazard static lat/lon)
+                            Position controlled (NWS forecast zone from gpsd or static lat/lon)
                         </label>
                     </div>
                     <div class="mt-2 flex items-center">
-                        <input type="checkbox" name="asterisk.nodes[${index}].gps_only" ${gpsOnly ? 'checked' : ''}
+                        <input type="checkbox" data-node-field="gps_only" name="asterisk.nodes[${index}].gps_only" ${gpsOnly ? 'checked' : ''}
                                class="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded node-gps-only">
                         <label class="ml-2 text-xs font-medium text-gray-700 dark:text-gray-300">
                             Position only (no county-list fallback; requires gpsd fix or static coordinates)
                         </label>
                     </div>
                 </div>
-                <div class="flex-shrink-0 pt-6">
+                <div class="flex-shrink-0 pt-6 flex flex-col gap-2">
+                    <button type="button" onclick="testConfigNodeAudio(this)" class="btn-secondary text-xs py-1.5 px-2.5" title="Play test chime on saved node">
+                        Chime
+                    </button>
                     <button type="button" onclick="removeNodeRow(this)" class="btn-secondary text-sm">
                         <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
                             <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"></path>
@@ -3598,6 +3909,59 @@
 
     function removeNodeRow(button) {
         button.closest('.mb-4').remove();
+        markConfigDirty();
+    }
+
+    function collectNodesFromForm() {
+        var nodes = [];
+        document.querySelectorAll('#nodes-container .asterisk-node-row').forEach(function (row) {
+            var numRaw = (row.querySelector('[data-node-field="number"]')?.value || '').trim();
+            if (!numRaw) return;
+            var num = parseInt(numRaw, 10);
+            if (isNaN(num) || num <= 0) return;
+            var hostVal = (row.querySelector('[data-node-field="host"]')?.value || '').trim();
+            var modeVal = (row.querySelector('[data-node-field="playback_mode"]')?.value || '').trim();
+            var sel = row.querySelector('[data-node-field="counties"]');
+            var selected = sel
+                ? Array.from(sel.selectedOptions).map(function (o) { return o.value; }).filter(Boolean)
+                : [];
+            var gpsCtrl = !!row.querySelector('[data-node-field="gps_controlled"]')?.checked;
+            var gpsOnlyVal = !!row.querySelector('[data-node-field="gps_only"]')?.checked;
+            nodes.push({
+                number: num,
+                counties: selected.length > 0 ? selected : null,
+                gps_controlled: gpsCtrl,
+                gps_only: gpsOnlyVal,
+                host: hostVal || null,
+                playback_mode: modeVal || null,
+            });
+        });
+        return nodes;
+    }
+
+    async function testConfigNodeAudio(btn) {
+        var row = btn.closest('.asterisk-node-row');
+        var numRaw = row ? (row.querySelector('[data-node-field="number"]')?.value || '').trim() : '';
+        if (!numRaw) {
+            showNotification('Enter a node number and save configuration first', 'warning');
+            return;
+        }
+        var orig = btn.textContent;
+        try {
+            btn.disabled = true;
+            btn.textContent = 'Playing…';
+            var res = await apiCall('/api/nodes/' + encodeURIComponent(numRaw) + '/test-audio', { method: 'POST' }, false);
+            if (res && res.ok) {
+                showNotification('Test chime played on node ' + numRaw, 'success');
+            } else {
+                showNotification((res && res.error) || ('Test chime failed on node ' + numRaw), 'error');
+            }
+        } catch (err) {
+            showNotification(err.message || ('Test chime failed on node ' + numRaw), 'error');
+        } finally {
+            btn.disabled = false;
+            btn.textContent = orig;
+        }
     }
 
     // Courtesy tone alerts management
@@ -4290,14 +4654,9 @@
             if (config.pushover) {
                 if (config.pushover.sound === '') config.pushover.sound = null;
             }
-            if (config.asterisk && Array.isArray(config.asterisk.nodes)) {
-                config.asterisk.nodes = config.asterisk.nodes.map(function (node) {
-                    if (typeof node !== 'object' || node === null) return node;
-                    node.gps_controlled = !!node.gps_controlled;
-                    node.gps_only = !!node.gps_only;
-                    return node;
-                });
-            }
+            config.hosts = collectRemoteHostsFromForm();
+            if (!config.asterisk) config.asterisk = {};
+            config.asterisk.nodes = collectNodesFromForm();
             return config;
     }
 

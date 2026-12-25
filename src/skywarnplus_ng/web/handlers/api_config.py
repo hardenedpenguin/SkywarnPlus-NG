@@ -17,8 +17,7 @@ from aiohttp.web import Request, Response
 from ...audio.tts_voices import build_voices_payload, list_voice_models
 from ..auth_security import incoming_sets_non_default_password
 from ..config_merge import (
-    deep_merge_dict,
-    model_dump_for_merge,
+    merge_config_update,
     preserve_blank_notification_secrets,
     redact_config_for_api,
     resolve_config_path,
@@ -538,7 +537,7 @@ class ConfigApiMixin:
 
                 from ...core.config import AppConfig
 
-                merged = deep_merge_dict(model_dump_for_merge(self.config), data)
+                merged = merge_config_update(self.config, data)
                 if "counties" in data:
                     merged["counties"] = data["counties"]
                 if isinstance(data.get("volcano"), dict) and "observatories" in data["volcano"]:

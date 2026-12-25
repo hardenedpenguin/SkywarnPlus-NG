@@ -62,7 +62,7 @@ PARENT="$(dirname "${ROOT}")"
 mkdir -p "${OUT_DIR}"
 
 shopt -s nullglob
-for deb in "${PARENT}"/skywarnplus-ng_*.deb; do
+for deb in "${PARENT}"/skywarnplus-ng_*.deb "${PARENT}"/skywarnplus-ng-remote_*.deb; do
   mv -f "${deb}" "${OUT_DIR}/"
 done
 
@@ -77,3 +77,5 @@ ls -lh "${OUT_DIR}/"*"${SKYWARN_DEB_TAG}"*.deb 2>/dev/null || ls -lh "${OUT_DIR}
 echo ""
 echo "Install on ${SKYWARN_DEB_SUITE} node (${ARCH}):"
 echo "  sudo apt install ./dist/debs/skywarnplus-ng_*.${SKYWARN_DEB_TAG}_${ARCH}.deb"
+echo "Install on remote ASL3 nodes fed by that node:"
+echo "  sudo apt install ./dist/debs/skywarnplus-ng-remote_*.${SKYWARN_DEB_TAG}_all.deb"

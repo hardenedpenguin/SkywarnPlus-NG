@@ -45,6 +45,7 @@ from .handlers.api_alerts import AlertsApiMixin
 from .handlers.api_config import ConfigApiMixin
 from .handlers.api_database import DatabaseApiMixin
 from .handlers.api_health_logs import HealthLogsApiMixin
+from .handlers.api_hosts import HostsApiMixin
 from .handlers.api_metrics import MetricsApiMixin
 from .handlers.api_notifications import NotificationsApiMixin
 from .handlers.api_status import StatusApiMixin
@@ -113,6 +114,7 @@ class WebDashboard(
     AuthHandlersMixin,
     NotificationsApiMixin,
     ConfigApiMixin,
+    HostsApiMixin,
     TtsVoicesApiMixin,
     DatabaseApiMixin,
     MetricsApiMixin,

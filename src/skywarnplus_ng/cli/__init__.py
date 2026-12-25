@@ -9,8 +9,8 @@ import sys
 
 from rich.console import Console
 
-from .core.application import SkywarnPlusApplication
-from .core.config import AppConfig
+from ..core.application import SkywarnPlusApplication
+from ..core.config import AppConfig
 
 console = Console()
 logger = logging.getLogger(__name__)
@@ -58,7 +58,7 @@ async def run_application_with_config(config_path=None):
 
 async def test_nws_client_with_config(config_path=None):
     """Test the NWS client with specified config."""
-    from .api.nws_client import NWSClient
+    from ..api.nws_client import NWSClient
 
     console.print("[bold blue]Testing NWS API Connection[/bold blue]")
 
@@ -111,10 +111,10 @@ async def handle_describe_command(config_path=None, index_or_title=None):
     try:
         from collections import OrderedDict
 
-        from .audio.manager import AudioManager
-        from .core.config import AppConfig
-        from .core.state import ApplicationState
-        from .skydescribe.manager import SkyDescribeManager
+        from ..audio.manager import AudioManager
+        from ..core.config import AppConfig
+        from ..core.state import ApplicationState
+        from ..skydescribe.manager import SkyDescribeManager
 
         # Load configuration
         config = AppConfig.from_yaml(config_path)
@@ -199,7 +199,7 @@ async def handle_dtmf_command_with_config(config_path=None, command=None, alert_
         sys.exit(1)
 
     try:
-        from .skydescribe.dtmf_handler import DTMFHandler
+        from ..skydescribe.dtmf_handler import DTMFHandler
 
         # Load configuration from YAML
         config = AppConfig.from_yaml(config_path)
@@ -322,7 +322,7 @@ Examples:
     return parser
 
 
-def main():
+def main() -> None:
     """Main entry point."""
     setup_logging()
 

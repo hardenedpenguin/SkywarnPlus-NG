@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    purge)
+        # Removes authorized central keys and stored alert audio. The skywarn system
+        # user is kept so files it may own elsewhere keep a valid owner.
+        rm -rf /var/lib/skywarnplus-remote
+        ;;
+    remove|upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        ;;
+    *)
+        echo "postrm called with unknown argument \`$1'" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

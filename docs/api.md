@@ -523,6 +523,38 @@ Copies the live config to `config.yaml.backup.YYYYMMDD-HHMMSS` beside it.
 
 **200:** `{"success": true, "message": "...", "restored_from": "...", "config_file": "..."}`
 
+#### `GET /api/hosts/ssh-key`
+
+| | |
+|--|--|
+| Auth | Session |
+
+Returns (and generates on first use) the central Ed25519 SSH public key and ready-to-run `skywarnplus-remote-authorize` command.
+
+**200:** `{"public_key": "ssh-ed25519 ...", "key_path": "...", "public_key_path": "...", "authorize_command": "sudo skywarnplus-remote-authorize '...'"}`
+
+#### `POST /api/hosts/{name}/test`
+
+| | |
+|--|--|
+| Auth | Session |
+
+Pings remote host `{name}` via SSH, checks remote `rpt localnodes`, and verifies all nodes assigned to `{name}` in `asterisk.nodes` are registered on that host.
+
+**200:** `{"ok": true, "host": "uno", "reachable": true, "version": "1.6.12", "local_nodes": [546054], "configured_nodes": [546054], "missing_nodes": [], "asterisk_error": null, "error": null}`  
+**404** unknown host name.
+
+#### `POST /api/nodes/{node}/test-audio`
+
+| | |
+|--|--|
+| Auth | Session |
+
+Plays a short test chime (`Boop.wav` resampled to 8 kHz mono) on a single configured local or remote node.
+
+**200:** `{"ok": true, "node": 546054, "host": "uno", "playback_mode": "local", "error": null}`  
+**400** invalid node number · **404** node not in `asterisk.nodes`.
+
 #### `POST /api/counties/{county_code}/generate-audio`
 
 | | |
@@ -741,6 +773,9 @@ These serve the UI; auth rules match the access model above.
 | POST | `/api/config/reset` | Session |
 | POST | `/api/config/backup` | Session |
 | POST | `/api/config/restore` | Session |
+| GET | `/api/hosts/ssh-key` | Session |
+| POST | `/api/hosts/{name}/test` | Session |
+| POST | `/api/nodes/{node}/test-audio` | Session |
 | POST | `/api/counties/{county_code}/generate-audio` | Session |
 | GET | `/api/tts/voices` | Session |
 | POST | `/api/tts/voices/install` | Session |

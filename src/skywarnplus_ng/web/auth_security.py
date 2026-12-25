@@ -41,6 +41,8 @@ _SENSITIVE_PAGE_PREFIXES: tuple[str, ...] = ("/configuration", "/logs", "/databa
 # API prefixes that always require a session (read or write).
 _SENSITIVE_API_PREFIXES: tuple[str, ...] = (
     "/api/config",
+    "/api/hosts",
+    "/api/nodes",
     "/api/logs",
     "/api/database",
     "/api/notifications",

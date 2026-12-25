@@ -13,13 +13,16 @@ Examples:
   skycontrol changeid wx
 """
 
+import asyncio
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from ..asterisk.manager import AsteriskManager
+from ..asterisk.remote import ensure_ssh_keypair
 from ..audio.audio_utils import AudioSegment
 from ..core.config import AppConfig
 
@@ -86,7 +89,29 @@ VALID_COMMANDS: dict[str, dict[str, Any]] = {
         "available_values": ["wx", "normal"],
         "description": "Force ID mode (normal or wx)",
     },
+    "hosts": {
+        "config_path": None,
+        "available_values": ["pubkey", "list", "test"],
+        "description": "Manage/test remote ASL3 hosts (pubkey | list | test [name])",
+    },
 }
+
+
+def resolve_cli_config_path() -> Path:
+    """Resolve config YAML path from SKYWARNPLUS_CONFIG, /etc/skywarnplus-ng, or repo default."""
+    env_cfg = os.environ.get("SKYWARNPLUS_CONFIG", "").strip()
+    if env_cfg:
+        return Path(env_cfg)
+    etc_cfg = Path("/etc/skywarnplus-ng/config.yaml")
+    if etc_cfg.exists():
+        return etc_cfg
+    return Path("config/default.yaml")
+
+
+def format_authorize_command(public_key_line: str) -> str:
+    """Build a shell-safe ``sudo skywarnplus-remote-authorize '...'`` command."""
+    escaped = public_key_line.strip().replace("'", "'\"'\"'")
+    return f"sudo skywarnplus-remote-authorize '{escaped}'"
 
 
 def get_config_file(config: AppConfig) -> Path:
@@ -156,18 +181,20 @@ def get_nested_value(config_data: dict[str, Any], path: str) -> Any:
 
 def play_audio_feedback(
     audio_file: str,
-    nodes: list,
+    nodes: list[Any],
     sounds_path: Path,
     asterisk_manager: AsteriskManager | None = None,
+    config_data: dict[str, Any] | None = None,
 ) -> None:
     """
-    Play audio feedback on configured nodes.
+    Play audio feedback on configured nodes (both local and remote when configured).
 
     Args:
         audio_file: Name of the audio file (e.g., "SWP_137.wav")
-        nodes: List of node numbers
+        nodes: List of node numbers or NodeConfig dicts
         sounds_path: Path to sounds directory
         asterisk_manager: Optional AsteriskManager instance
+        config_data: Optional full configuration dictionary for remote node routing
     """
     if not nodes:
         logger.warning("No nodes configured, cannot play audio feedback")
@@ -179,12 +206,43 @@ def play_audio_feedback(
         logger.warning(f"Audio file not found: {audio_path}")
         return
 
-    # Remove extension for Asterisk playback
+    if asterisk_manager is not None:
+        node_nums: list[int] = []
+        for raw in nodes:
+            if isinstance(raw, int):
+                node_nums.append(raw)
+            elif isinstance(raw, dict) and raw.get("number") is not None:
+                node_nums.append(int(raw["number"]))
+            elif hasattr(raw, "number"):
+                node_nums.append(int(raw.number))
+        if node_nums:
+            asyncio.run(asterisk_manager.play_audio_on_nodes(audio_path, node_nums))
+        return
+
+    # Check whether any configured node targets a remote host
+    has_remote = any(isinstance(n, dict) and bool(n.get("host")) for n in nodes)
+    if has_remote and config_data is not None:
+        try:
+            app_cfg = AppConfig(**config_data)
+            mgr = AsteriskManager(
+                app_cfg.asterisk,
+                hosts=app_cfg.hosts,
+                data_dir=app_cfg.data_dir,
+                validate_local=False,
+            )
+            asyncio.run(mgr.play_audio_on_all_nodes(audio_path))
+            return
+        except Exception as e:
+            logger.error(f"Failed to play remote audio feedback: {e}")
+
+    # Remove extension for direct local Asterisk playback
     playback_path = str(audio_path).rsplit(".", 1)[0] if "." in audio_path.name else str(audio_path)
 
-    for node in nodes:
+    for raw_node in nodes:
+        node_num = raw_node.get("number") if isinstance(raw_node, dict) else raw_node
+        if node_num is None:
+            continue
         try:
-            # Use direct Asterisk CLI command (simpler for CLI tool)
             subprocess.run(
                 [
                     "sudo",
@@ -193,14 +251,14 @@ def play_audio_feedback(
                     "asterisk",
                     "/usr/sbin/asterisk",
                     "-rx",
-                    f"rpt playback {node} {playback_path}",
+                    f"rpt playback {node_num} {playback_path}",
                 ],
                 check=False,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
         except Exception as e:
-            logger.error(f"Failed to play audio on node {node}: {e}")
+            logger.error(f"Failed to play audio on node {node_num}: {e}")
 
 
 def create_silent_tailmessage(tailmessage_path: Path) -> None:
@@ -341,7 +399,125 @@ def handle_changeid(config_data: dict[str, Any], mode: str) -> bool:
         sys.exit(1)
 
 
-def _print_skycontrol_help():
+def _load_app_config_for_hosts() -> AppConfig:
+    """Load AppConfig from disk when available, or fall back to default AppConfig."""
+    cfg_path = resolve_cli_config_path()
+    if cfg_path.exists():
+        return AppConfig.from_yaml(cfg_path)
+    return AppConfig.model_validate({})
+
+
+def handle_hosts_command(args: list[str]) -> int:
+    """Execute ``skycontrol hosts <pubkey|list|test> [name]`` and return exit code."""
+    if not args or args[0] in ("-h", "--help"):
+        print("Usage:")
+        print("  skycontrol hosts pubkey       Show central SSH public key and authorize command")
+        print("  skycontrol hosts list         List configured remote ASL3 hosts")
+        print("  skycontrol hosts test [name]  Test SSH + Asterisk connectivity to remote host(s)")
+        return 0 if args else 1
+
+    subcmd = args[0].lower()
+    if subcmd not in ("pubkey", "list", "test"):
+        print(f"Unknown hosts subcommand: {subcmd}")
+        print("Expected one of: pubkey, list, test")
+        return 1
+
+    try:
+        app_config = _load_app_config_for_hosts()
+    except Exception as e:
+        print(f"Error loading configuration: {e}")
+        return 1
+
+    if subcmd == "pubkey":
+        try:
+            priv_path, pub_line = ensure_ssh_keypair(app_config.data_dir)
+        except Exception as e:
+            print(f"Error loading/generating SSH keypair: {e}")
+            return 1
+        print(f"Key file:   {priv_path}.pub")
+        print(f"Public key: {pub_line}")
+        print("\nAuthorize on each remote ASL3 host:")
+        print(f"  {format_authorize_command(pub_line)}")
+        return 0
+
+    if subcmd == "list":
+        if not app_config.hosts:
+            print("No remote hosts configured.")
+            return 0
+        all_nodes = app_config.asterisk.get_nodes_list()
+        print(f"Configured remote hosts ({len(app_config.hosts)}):")
+        for hname, hcfg in sorted(app_config.hosts.items()):
+            assigned = [n for n in all_nodes if app_config.asterisk.get_host_for_node(n) == hname]
+            nodes_str = ", ".join(str(n) for n in assigned) if assigned else "none"
+            gps_info = "off"
+            if hcfg.gpsd:
+                if hcfg.gpsd.enabled:
+                    gh = hcfg.gpsd.host or hcfg.address
+                    gps_info = f"gpsd ({gh}:{hcfg.gpsd.port})"
+                elif hcfg.gpsd.static_lat is not None and hcfg.gpsd.static_lon is not None:
+                    gps_info = f"static ({hcfg.gpsd.static_lat}, {hcfg.gpsd.static_lon})"
+            print(
+                f"  {hname:16} {hcfg.user}@{hcfg.address}:{hcfg.port}  "
+                f"nodes=[{nodes_str}]  gps={gps_info}"
+            )
+        return 0
+
+    # subcmd == "test"
+    target_name = args[1] if len(args) > 1 else None
+    if target_name is not None:
+        if target_name not in app_config.hosts:
+            print(f"Unknown remote host: {target_name}")
+            if app_config.hosts:
+                print(f"Configured hosts: {', '.join(sorted(app_config.hosts))}")
+            return 1
+        target_hosts = [target_name]
+    else:
+        if not app_config.hosts:
+            print("No remote hosts configured.")
+            return 0
+        target_hosts = sorted(app_config.hosts)
+
+    manager = AsteriskManager(
+        app_config.asterisk,
+        hosts=app_config.hosts,
+        data_dir=app_config.data_dir,
+        validate_local=False,
+    )
+
+    async def _probe_all() -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for h in target_hosts:
+            results.append(await manager.probe_remote_host(h))
+        return results
+
+    probes = asyncio.run(_probe_all())
+    all_ok = True
+    for probe in probes:
+        hname = probe["host"]
+        status_lbl = "OK" if probe["ok"] else "FAIL"
+        if not probe["ok"]:
+            all_ok = False
+        ver = probe.get("version") or "unknown"
+        lnodes = probe.get("local_nodes")
+        lnodes_str = (
+            ", ".join(str(n) for n in lnodes)
+            if isinstance(lnodes, list) and lnodes
+            else ("none" if isinstance(lnodes, list) else "n/a")
+        )
+        cfg_nodes = probe.get("configured_nodes") or []
+        cfg_str = ", ".join(str(n) for n in cfg_nodes) if cfg_nodes else "none"
+        line = (
+            f"[{status_lbl}] {hname} ({probe.get('user')}@{probe.get('address')}:{probe.get('port')}): "
+            f"agent={ver} localnodes=[{lnodes_str}] configured=[{cfg_str}]"
+        )
+        if probe.get("error"):
+            line += f" — {probe['error']}"
+        print(line)
+
+    return 0 if all_ok else 1
+
+
+def _print_skycontrol_help() -> None:
     """Argparse-style help for skycontrol (stdin is not a TTY-safe)."""
     print("usage: skycontrol [-h] <command> [value]\n")
     print("SkyControl — toggle SkywarnPlus-NG features from the shell / DTMF scripts.\n")
@@ -356,10 +532,13 @@ def _print_skycontrol_help():
     print("  skycontrol sayalert toggle")
     print("  skycontrol changect normal")
     print("  skycontrol changeid wx")
+    print("  skycontrol hosts pubkey")
+    print("  skycontrol hosts list")
+    print("  skycontrol hosts test uno")
     print("\nConfig: /etc/skywarnplus-ng/config.yaml (falls back to config/default.yaml)")
 
 
-def main():
+def main() -> None:
     """Main entry point for SkyControl CLI."""
     if len(sys.argv) >= 2 and sys.argv[1] in ("-h", "--help"):
         _print_skycontrol_help()
@@ -369,6 +548,9 @@ def main():
         sys.exit(1)
 
     command = sys.argv[1].lower()
+    if command == "hosts":
+        sys.exit(handle_hosts_command(sys.argv[2:]))
+
     value = sys.argv[2].lower() if len(sys.argv) > 2 else None
 
     # Validate command
@@ -391,12 +573,7 @@ def main():
 
         # Load config
         try:
-            # Try to load config from default location
-            config_path = Path("/etc/skywarnplus-ng/config.yaml")
-            if not config_path.exists():
-                # Try relative path
-                config_path = Path("config/default.yaml")
-
+            config_path = resolve_cli_config_path()
             config_data = load_config(config_path)
 
             # Get sounds path
@@ -413,7 +590,7 @@ def main():
             # Play audio feedback
             nodes = config_data.get("asterisk", {}).get("nodes", [])
             audio_file = cmd_info["true_file"] if is_wx else cmd_info["false_file"]
-            play_audio_feedback(audio_file, nodes, sounds_path)
+            play_audio_feedback(audio_file, nodes, sounds_path, config_data=config_data)
 
         except Exception as e:
             logger.error(f"Error executing {command}: {e}")
@@ -433,10 +610,7 @@ def main():
 
     # Load config
     try:
-        config_path = Path("/etc/skywarnplus-ng/config.yaml")
-        if not config_path.exists():
-            config_path = Path("config/default.yaml")
-
+        config_path = resolve_cli_config_path()
         config_data = load_config(config_path)
 
         # Get current value
@@ -477,7 +651,7 @@ def main():
         if not sounds_path.is_absolute():
             sounds_path = config_path.parent / sounds_path
 
-        play_audio_feedback(audio_file, nodes, sounds_path)
+        play_audio_feedback(audio_file, nodes, sounds_path, config_data=config_data)
 
     except Exception as e:
         logger.error(f"Error executing {command}: {e}")
