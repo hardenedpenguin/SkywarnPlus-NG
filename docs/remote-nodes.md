@@ -123,7 +123,36 @@ Nodes marked `gps_controlled: true` resolve their NWS forecast zone (`TXZ###`, e
 
 - If a node's remote host defines `hosts.<name>.gpsd` (either `enabled: true` for live `gpsd` or `static_lat` + `static_lon` for a pinned remote site), `MobileCountyService` tracks that host's position independently — with its own hysteresis counter, staleness timer, and NWS `/points` zone cache.
 - If `hosts.<name>.gpsd` is omitted, a `gps_controlled` node on that host falls back to the central `gpsd` / `geo_hazard_position` source.
-- For remote mobile nodes where `gpsd` listens on `localhost` by default, pass `-G` to `gpsd` on the mobile node **and** bind/firewall port `2947` to your WireGuard/VPN interface (for example `10.44.0.x`), never the public internet.
+- For remote mobile nodes where `gpsd` listens on `localhost` by default, expose it to the central server only over your WireGuard/VPN interface (for example `10.44.0.x`), never the public internet, and firewall port `2947` to the central server's VPN address.
+  - On systemd hosts, adding the VPN address to `gpsd.socket` (even with `-G`) can leave connections hanging. A reliable alternative is to forward the VPN address to the local `gpsd` with `systemd-socket-proxyd`:
+
+    ```ini
+    # /etc/systemd/system/gpsd-wg-proxy.socket
+    [Unit]
+    Description=Expose gpsd to the SkywarnPlus-NG central controller over WireGuard
+
+    [Socket]
+    ListenStream=10.44.0.3:2947
+    FreeBind=yes
+
+    [Install]
+    WantedBy=sockets.target
+    ```
+
+    ```ini
+    # /etc/systemd/system/gpsd-wg-proxy.service
+    [Unit]
+    Description=Proxy WireGuard gpsd connections to local gpsd
+    Requires=gpsd.socket
+    After=gpsd.socket
+
+    [Service]
+    ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:2947
+    PrivateTmp=yes
+    DynamicUser=yes
+    ```
+
+    Then run `sudo systemctl daemon-reload && sudo systemctl enable --now gpsd-wg-proxy.socket`. With firewalld, allow only the central address, for example `sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=10.44.0.1/32 port port=2947 protocol=tcp accept'` (then `--reload`).
 
 ---
 
