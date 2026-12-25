@@ -12,8 +12,9 @@
 Weather alerts for Asterisk / app_rpt nodes — voice announcements, DTMF SkyDescribe, and a web dashboard. Run it on a single node, or as **one central server that drives any number of remote ASL3 nodes** (new in 2.0).
 
 <p align="center">
-  <a href="SkywarnPlus-ng.png"><img src="SkywarnPlus-ng.png" alt="SkywarnPlus-NG Dashboard" width="400"></a>
-  <a href="SkywarnPlus-ng-1.png"><img src="SkywarnPlus-ng-1.png" alt="SkywarnPlus-NG Dashboard" width="400"></a>
+  <a href="SkywarnPlus-ng.png"><img src="SkywarnPlus-ng.png" alt="SkywarnPlus-NG Dashboard" width="300"></a>
+  <a href="SkywarnPlus-ng-1.png"><img src="SkywarnPlus-ng-1.png" alt="SkywarnPlus-NG Dashboard" width="300"></a>
+  <a href="SkywarnPlus-ng-remote-nodes.png"><img src="SkywarnPlus-ng-remote-nodes.png" alt="SkywarnPlus-NG Dashboard showing remote ASL3 nodes" width="300"></a>
 </p>
 
 Modern rewrite of [SkywarnPlus](https://github.com/Mason10198/SkywarnPlus) by Mason Nelson (N5LSN/WRKF394). Release notes: [GitHub Releases](https://github.com/hardenedpenguin/SkywarnPlus-NG/releases).
