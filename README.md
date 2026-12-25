@@ -9,7 +9,7 @@
 [![Downloads](https://img.shields.io/github/downloads/hardenedpenguin/SkywarnPlus-NG/total?style=flat-square)](https://github.com/hardenedpenguin/SkywarnPlus-NG/releases)
 [![Code style: Ruff](https://img.shields.io/badge/code%20style-ruff-000000?style=flat-square&logo=ruff&logoColor=white)](https://github.com/astral-sh/ruff)
 
-Weather alerts for Asterisk / app_rpt nodes — voice announcements, DTMF SkyDescribe, and a web dashboard.
+Weather alerts for Asterisk / app_rpt nodes — voice announcements, DTMF SkyDescribe, and a web dashboard. Run it on a single node, or as **one central server that drives any number of remote ASL3 nodes** (new in 2.0).
 
 <p align="center">
   <a href="SkywarnPlus-ng.png"><img src="SkywarnPlus-ng.png" alt="SkywarnPlus-NG Dashboard" width="400"></a>
@@ -19,6 +19,8 @@ Weather alerts for Asterisk / app_rpt nodes — voice announcements, DTMF SkyDes
 Modern rewrite of [SkywarnPlus](https://github.com/Mason10198/SkywarnPlus) by Mason Nelson (N5LSN/WRKF394). Release notes: [GitHub Releases](https://github.com/hardenedpenguin/SkywarnPlus-NG/releases).
 
 **Current release:** [v2.0.0](https://github.com/hardenedpenguin/SkywarnPlus-NG/releases/tag/v2.0.0)
+
+> **New in 2.0 — central + remote nodes:** one `skywarnplus-ng` can now announce alerts on **remote AllStarLink 3 hosts** over SSH. Remote hosts only need the small **`skywarnplus-ng-remote`** package (no Piper, ffmpeg, or virtualenv). **Nothing changes for existing single-node installs** — without a `hosts:` section, SkywarnPlus-NG runs exactly as before. See [Central server with remote nodes](#central-server-with-remote-nodes-new-in-20).
 
 > **Install and upgrades:** SkywarnPlus-NG installs as a **Debian `.deb` package**. Use the [hardenedpenguin APT repository](https://hardenedpenguin.github.io/hardenedpenguin-apt/) (`apt install skywarnplus-ng`) or install a `.deb` from [Releases](https://github.com/hardenedpenguin/SkywarnPlus-NG/releases). See **[docs/debian.md](docs/debian.md)**. Sites still running the old release-tarball installer should [migrate to apt](docs/debian.md#migrating-from-a-tarball-install-to-apt).
 
@@ -54,6 +56,52 @@ Replace `amd64` with `arm64` on ARM nodes. Apache proxy is configured automatica
 **Dashboard:** `http://<host>/skywarnplus-ng/` (default login **`admin`** / **`skywarn123`** — change under **Configuration** immediately).
 
 **Config file:** `/etc/skywarnplus-ng/config.yaml` (UI saves here; restart after manual edits).
+
+## Central server with remote nodes (new in 2.0)
+
+Choose one layout per node:
+
+| Layout | Install | When to use |
+|--------|---------|-------------|
+| **Single node** (default) | `skywarnplus-ng` on the ASL3 node | One node, or you want each node fully self-contained |
+| **Central + remotes** | `skywarnplus-ng` on **one** server, `skywarnplus-ng-remote` on **each remote ASL3 node** | Several nodes (fixed or mobile) that should share one NWS poll, one dashboard, and one config |
+
+In the central layout the **central server** polls NWS, renders the voice audio once, tracks quiet hours/retries, and serves the dashboard. It sends audio, tail messages, courtesy tones, and ID swaps to each remote host over **SSH** (restricted key, no shell access). Each node can use its own static position or live **gpsd**, so a mobile node follows its own forecast zone.
+
+```bash
+# On each remote ASL3 node (Debian 12 or 13, amd64 or arm64):
+sudo apt install skywarnplus-ng-remote
+
+# On the central server: show the key to authorize, then run the printed command on each remote
+sudo -u asterisk /var/lib/skywarnplus-ng/venv/bin/skycontrol hosts pubkey
+#   -> on the remote:  sudo skywarnplus-remote-authorize 'ssh-ed25519 AAAA... skywarnplus-ng@central'
+```
+
+Then add the remote under **Configuration → Remote ASL3 Hosts** (or `hosts:` in `config.yaml`), assign the node to it, and verify:
+
+```yaml
+hosts:
+  uno:
+    address: "10.44.0.2"
+    user: "skywarn"
+asterisk:
+  nodes:
+    - number: 546050            # node on the central server (no host)
+      counties: ["TXC039"]
+    - number: 546054            # node on the remote host "uno"
+      host: uno
+      counties: ["TXC039"]
+```
+
+```bash
+sudo -u asterisk /var/lib/skywarnplus-ng/venv/bin/skycontrol hosts test
+```
+
+Notes:
+
+- The central package still depends on `asl3-asterisk` (it is not required to be running a node when every node has a `host:`).
+- If you already run SkywarnPlus-NG on a node that you now want to control centrally, remove it there (`sudo apt purge skywarnplus-ng`), install `skywarnplus-ng-remote` instead, and take over that node's counties/GPS settings on the central server. Remove the SkyDescribe `functions-skydescribe` include from that node's `rpt.conf` if it was added by the old package.
+- Full guide (SSH setup, per-host GPS, remote tail/CT/ID, troubleshooting): **[docs/remote-nodes.md](docs/remote-nodes.md)**.
 
 ## After install
 
