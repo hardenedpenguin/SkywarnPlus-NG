@@ -57,6 +57,20 @@ jobs:
           grep -q '^version = ${{ matrix.python }}' /tmp/swp-deb-check/var/lib/skywarnplus-ng/venv/pyvenv.cfg
           /tmp/swp-deb-check/var/lib/skywarnplus-ng/venv/bin/python -c 'import skywarnplus_ng.cli'
 
+      - name: Verify remote package (${{ matrix.suite }})
+        run: |
+          REMOTE=$(ls dist/debs/skywarnplus-ng-remote_*.${{ matrix.deb_tag }}_all.deb)
+          test "$(dpkg-deb -f "$REMOTE" Architecture)" = all
+          dpkg-deb -f "$REMOTE" Depends | grep -q 'python3 (>= 3.11)'
+          dpkg-deb -x "$REMOTE" /tmp/swp-remote-check
+          test -x /tmp/swp-remote-check/usr/libexec/skywarnplus-remote/agent
+          test -x /tmp/swp-remote-check/usr/libexec/skywarnplus-remote/asterisk-ctl
+          test -x /tmp/swp-remote-check/usr/sbin/skywarnplus-remote-authorize
+          test "$(stat -c %a /tmp/swp-remote-check/etc/sudoers.d/skywarnplus-remote)" = 440
+          grep -q '^__version__ = "[0-9]' /tmp/swp-remote-check/usr/lib/skywarnplus-remote/skywarnplus_remote/__init__.py
+          # The remote helper is stdlib-only: it must import with no venv or third-party packages.
+          python3 -I -B -c 'import sys; sys.path.insert(0, "/tmp/swp-remote-check/usr/lib/skywarnplus-remote"); import skywarnplus_remote.agent, skywarnplus_remote.asterisk_ctl, skywarnplus_remote.authorize'
+
       - name: Upload Debian packages
         uses: actions/upload-artifact@v4
         with:
