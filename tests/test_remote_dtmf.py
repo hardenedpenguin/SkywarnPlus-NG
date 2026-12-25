@@ -268,11 +268,12 @@ def test_wait_request_missing_directory_is_not_an_error(tmp_path: Path) -> None:
 # --- rpt.conf generator ---------------------------------------------------------------
 
 
-def test_generate_single_node_uses_standard_template() -> None:
+def test_generate_single_node_defines_plain_and_per_node_templates() -> None:
     text = dtmf_conf.generate(["546054"], command="/x/describe-request")
-    assert "[functions-skydescribe](!)" in text
+    assert "[functions-skydescribe](!)" in text  # the name the ASL menu uses
+    assert "[functions-skydescribe-546054](!)" in text
     assert ";MENU:skydescribe:functions:" in text
-    assert "841 = cmd,/x/describe-request 546054 1" in text
+    assert text.count("841 = cmd,/x/describe-request 546054 1") == 2
     assert "849 = cmd,/x/describe-request 546054 9" in text
     assert dtmf_conf.GENERATED_MARKER in text
 
@@ -282,8 +283,16 @@ def test_generate_multiple_nodes_gets_one_template_each() -> None:
     assert "[functions-skydescribe-546054](!)" in text
     assert "[functions-skydescribe-546055](!)" in text
     assert "841 = cmd,/x/describe-request 546055 1" in text
-    assert "[functions-skydescribe](!)" not in text
+    assert "[functions-skydescribe](!)" not in text  # ambiguous with several nodes
     assert ";MENU:" not in text
+
+
+def test_per_node_template_names_survive_adding_a_node() -> None:
+    """A stanza inheriting functions-skydescribe-<node> keeps working when a node is added."""
+    before = dtmf_conf.generate(["546054"])
+    after = dtmf_conf.generate(["546054", "546055"])
+    assert "[functions-skydescribe-546054](!)" in before
+    assert "[functions-skydescribe-546054](!)" in after
 
 
 def test_generate_requires_a_node() -> None:
@@ -317,6 +326,63 @@ def test_write_conf_refuses_symlink(tmp_path: Path) -> None:
     with pytest.raises(OSError, match="symlink"):
         dtmf_conf.write_conf(link, "x", force=True)
     assert target.read_text() == "keep"
+
+
+def test_write_conf_does_not_follow_a_planted_temp_symlink(tmp_path: Path) -> None:
+    """The directory may be writable by asterisk: a symlink at the old fixed temp name is inert."""
+    victim = tmp_path / "victim"
+    victim.write_text("precious")
+    victim.chmod(0o600)
+    conf_dir = tmp_path / "rpt"
+    conf_dir.mkdir()
+    (conf_dir / ".skydescribe.conf.tmp").symlink_to(victim)
+
+    path = conf_dir / "skydescribe.conf"
+    assert dtmf_conf.write_conf(path, "new " + dtmf_conf.GENERATED_MARKER)
+    assert victim.read_text() == "precious"
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o600
+    assert path.read_text().startswith("new")
+    assert not path.is_symlink()
+
+
+def test_write_conf_leaves_no_temp_files_behind(tmp_path: Path) -> None:
+    path = tmp_path / "skydescribe.conf"
+    dtmf_conf.write_conf(path, dtmf_conf.GENERATED_MARKER)
+    dtmf_conf.write_conf(path, "again " + dtmf_conf.GENERATED_MARKER)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["skydescribe.conf"]
+
+
+def test_write_conf_cleans_up_when_the_write_fails(tmp_path: Path, monkeypatch) -> None:
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(dtmf_conf.os, "rename", boom)
+    with pytest.raises(OSError, match="disk full"):
+        dtmf_conf.write_conf(tmp_path / "skydescribe.conf", "x")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_write_conf_refuses_symlinked_directory(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    with pytest.raises(OSError, match="symlink"):
+        dtmf_conf.write_conf(link / "skydescribe.conf", "x")
+    assert list(real.iterdir()) == []
+
+
+def test_write_conf_warns_when_plain_template_disappears(tmp_path: Path, capsys) -> None:
+    path = tmp_path / "skydescribe.conf"
+    dtmf_conf.write_conf(path, dtmf_conf.generate(["546054"]))
+    assert capsys.readouterr().err == ""
+
+    dtmf_conf.write_conf(path, dtmf_conf.generate(["546054", "546055"]))
+    err = capsys.readouterr().err
+    assert "functions-skydescribe-<node>" in err and "WARNING" in err
+
+    dtmf_conf.write_conf(path, dtmf_conf.generate(["546054", "546055", "546056"]))
+    assert capsys.readouterr().err == ""  # nothing left to migrate
 
 
 def test_conf_main_show_validates_nodes(capsys, monkeypatch) -> None:

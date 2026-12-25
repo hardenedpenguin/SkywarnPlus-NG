@@ -239,8 +239,10 @@ The tool replaces a `skydescribe.conf` only if it wrote it (or the central packa
 
 Then enable SkyDescribe for the node as you would on a local node (the ASL menu lists **skydescribe**), or include the template in the node's functions stanza:
 
-- **One node on the host:** the file defines the standard `[functions-skydescribe](!)` template.
-- **Several nodes on the host:** the node number is part of each command, so the file defines `[functions-skydescribe-<node>](!)` per node; make each node's functions stanza inherit its own template, for example `[functions-546054](functions-skydescribe-546054)`.
+The node number is part of each command, so the file always defines one `[functions-skydescribe-<node>](!)` template per node. Make each node's functions stanza inherit its own, for example `[functions-546054](functions-main,functions-skydescribe-546054)`.
+
+- **One node on the host:** the file also defines the plain `[functions-skydescribe](!)` template, which is what the ASL menu uses, so either name works.
+- **Several nodes on the host:** the plain name is **not** defined (it could not tell the nodes apart). If a host gains a second node and you re-run `skywarnplus-remote-dtmf-conf`, any stanza that inherited `functions-skydescribe` must be changed to its node's `functions-skydescribe-<node>` template and app_rpt reloaded. The tool prints a warning when it removes the plain template.
 
 Reload app_rpt (`sudo asterisk -rx "module reload app_rpt.so"`) afterward. The central server needs **no configuration**: it listens on every host that has nodes, as long as `skydescribe.enabled` is true (the default).
 
@@ -257,6 +259,6 @@ Voice alerts, retries, quiet-hours hold/release, tail messages, courtesy tones, 
 | `Permission denied (publickey)` | Run `skycontrol hosts pubkey` on central and execute the `sudo skywarnplus-remote-authorize '...'` command on the remote host. |
 | `Host key verification failed` | Remote host was reinstalled or its SSH host key changed. Remove the stale entry from `<data_dir>/ssh/known_hosts` (typically `/var/lib/skywarnplus-ng/data/ssh/known_hosts`) and re-test. |
 | `Node(s) [546054] are not hosted on uno` | `asterisk -rx "rpt localnodes"` on `uno` did not list `546054`. Verify `rpt.conf` and `systemctl status asterisk` on `uno`. |
-| DTMF 841–849 does nothing on a remote node | 1) On the remote: `sudo -u asterisk /usr/libexec/skywarnplus-remote/describe-request <node> 1` should exit 0 and `ls /var/lib/skywarnplus-remote/requests` should show a file that disappears within seconds (if it stays, the central server is not collecting). 2) `skydescribe.conf` missing or not enabled for the node, or app_rpt not reloaded: re-run `sudo skywarnplus-remote-dtmf-conf`. 3) Central log says the remote agent is `too old`: upgrade `skywarnplus-ng-remote`. 4) Central log says `not a node configured on that host`: the node must be listed under `asterisk.nodes` with the right `host:`. |
+| DTMF 841–849 does nothing on a remote node | 1) On the remote: `sudo -u asterisk /usr/libexec/skywarnplus-remote/describe-request <node> 1` should exit 0 and `sudo ls /var/lib/skywarnplus-remote/requests` (the directory is private to `skywarn` and `asterisk`) should show a file that disappears within seconds (if it stays, the central server is not collecting). 2) `skydescribe.conf` missing or not enabled for the node, or app_rpt not reloaded: re-run `sudo skywarnplus-remote-dtmf-conf`. 3) Central log says the remote agent is `too old`: upgrade `skywarnplus-ng-remote`. 4) Central log says `not a node configured on that host`: the node must be listed under `asterisk.nodes` with the right `host:`. |
 | `describe-request: ... does not exist` | `/var/lib/skywarnplus-remote/requests` is missing; reinstall or upgrade `skywarnplus-ng-remote` (its install script creates it). |
 | `destination ... is outside permitted tail_dir` | Update `tail_message_targets` / `targets` to use `/var/lib/skywarnplus-remote/{tail,tones,id}`, or allow your custom directory in root-owned `/etc/skywarnplus-remote/agent.conf` on the remote host. |

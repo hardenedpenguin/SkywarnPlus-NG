@@ -9,11 +9,13 @@ nodes named with ``--node``. Run as root; the package install script runs it too
 import argparse
 import os
 import pwd
+import stat
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from . import safefs
 from .paths import (
     ASTERISK_BINARY,
     ASTERISK_USER,
@@ -68,48 +70,104 @@ def generate(nodes: Sequence[str], command: str = DESCRIBE_REQUEST_PATH) -> str:
         ";",
     ]
     lines = list(header)
+    lines += [
+        "; One template per node (the node number is part of each command). Have each node's",
+        "; functions stanza inherit its own template, for example:",
+        ";   [functions-546050](functions-main,functions-skydescribe-546050)",
+        ";",
+    ]
     if len(nodes) == 1:
         lines += [
+            "; Only one node here, so the plain name below also works (and is what the ASL menu",
+            "; uses). With several nodes it is not defined: use the per-node templates.",
             ";MENU:skydescribe:functions:SkyDescribe weather alert descriptions via DTMF",
             ";",
-            "[functions-skydescribe](!)",
+            _PLAIN_TEMPLATE,
             *_function_lines(nodes[0], command),
             "",
         ]
-    else:
+    for node in nodes:
         lines += [
-            "; One template per node (the node number is part of each command).",
-            "; Have each node's functions stanza inherit its own template, for example:",
-            ";   [functions-546050](functions-skydescribe-546050)",
-            ";",
+            f"[functions-skydescribe-{node}](!)",
+            *_function_lines(node, command),
+            "",
         ]
-        for node in nodes:
-            lines += [
-                f"[functions-skydescribe-{node}](!)",
-                *_function_lines(node, command),
-                "",
-            ]
     return "\n".join(lines)
 
 
-def write_conf(path: Path, content: str, *, force: bool = False) -> bool:
-    """Write ``content``; refuse to replace a file this tool did not generate unless forced."""
-    if not force and path.is_file() and not path.is_symlink():
-        existing = path.read_text(errors="replace")
-        if GENERATED_MARKER not in existing and LEGACY_MARKER not in existing:
-            return False
-    if path.is_symlink():
-        raise OSError(f"refusing to write through symlink: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(content)
-    os.chmod(tmp, 0o644)
+_PLAIN_TEMPLATE = "[functions-skydescribe](!)"
+MAX_EXISTING_BYTES = 1024 * 1024
+
+
+def _read_existing(dir_fd: int, name: str, path: Path) -> str | None:
+    """Current file contents, ``None`` when absent; refuses a symlink or non-regular file."""
     try:
-        info = pwd.getpwnam(ASTERISK_USER)
-        os.chown(tmp, info.pw_uid, info.pw_gid)
-    except (KeyError, PermissionError):
-        pass
-    os.replace(tmp, path)
+        fd = os.open(name, safefs.READ_FLAGS, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        if safefs.is_refused_link(e):
+            raise OSError(f"refusing to write through symlink: {path}") from e
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"refusing to replace a non-regular file: {path}")
+        return os.read(fd, MAX_EXISTING_BYTES).decode(errors="replace")
+    finally:
+        os.close(fd)
+
+
+def write_conf(path: Path, content: str, *, force: bool = False) -> bool:
+    """
+    Write ``content``; refuse to replace a file this tool did not generate unless forced.
+
+    Runs as root in a directory the ``asterisk`` user may be able to write to, so nothing
+    here follows a symlink: the directory is opened with ``O_NOFOLLOW``, the existing file is
+    read without following links, and the new file is created exclusively under a random
+    name inside that directory and renamed over the old one.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        dir_fd = safefs.open_dir(path.parent)
+    except OSError as e:
+        if safefs.is_refused_link(e):
+            raise OSError(f"refusing to use symlink or non-directory: {path.parent}") from e
+        raise
+    try:
+        existing = _read_existing(dir_fd, path.name, path)
+        if (
+            existing is not None
+            and not force
+            and GENERATED_MARKER not in existing
+            and LEGACY_MARKER not in existing
+        ):
+            return False
+        tmp_fd, tmp_name = safefs.create_temp(dir_fd, f".{path.name}.", 0o644)
+        try:
+            with os.fdopen(tmp_fd, "w") as out:
+                out.write(content)
+                out.flush()
+                os.fchmod(out.fileno(), 0o644)
+                try:
+                    info = pwd.getpwnam(ASTERISK_USER)
+                    os.fchown(out.fileno(), info.pw_uid, info.pw_gid)
+                except (KeyError, PermissionError):
+                    pass
+            os.rename(tmp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        except BaseException:
+            safefs.unlink_quietly(tmp_name, dir_fd)
+            raise
+    finally:
+        os.close(dir_fd)
+    if existing is not None and _PLAIN_TEMPLATE in existing and _PLAIN_TEMPLATE not in content:
+        print(
+            "WARNING: the previous skydescribe.conf defined [functions-skydescribe]; this host "
+            "now has several nodes, so each node needs its own template. Change any stanza that "
+            "inherits functions-skydescribe to inherit functions-skydescribe-<node> and reload "
+            "app_rpt.",
+            file=sys.stderr,
+        )
     return True
 
 

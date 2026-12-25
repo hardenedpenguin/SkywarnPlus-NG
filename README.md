@@ -101,7 +101,7 @@ sudo -u asterisk /var/lib/skywarnplus-ng/venv/bin/skycontrol hosts test
 Notes:
 
 - The central package still depends on `asl3-asterisk` (it is not required to be running a node when every node has a `host:`).
-- If you already run SkywarnPlus-NG on a node that you now want to control centrally, remove it there (`sudo apt purge skywarnplus-ng`), install `skywarnplus-ng-remote` instead, and take over that node's counties/GPS settings on the central server. The remote package writes its own `skydescribe.conf`, so DTMF 841–849 keeps working on that node (the central server answers, see [docs/remote-nodes.md](docs/remote-nodes.md#remote-skydescribe-dtmf-841849)); keep the existing `functions-skydescribe` include in that node's `rpt.conf`.
+- If you already run SkywarnPlus-NG on a node that you now want to control centrally, remove it there (`sudo apt purge skywarnplus-ng`), install `skywarnplus-ng-remote` instead, and take over that node's counties/GPS settings on the central server. The remote package writes its own `skydescribe.conf`, so DTMF 841–849 keeps working on that node (the central server answers, see [docs/remote-nodes.md](docs/remote-nodes.md#remote-skydescribe-dtmf-841849)); if the host has a single node, keep the existing `functions-skydescribe` include in that node's `rpt.conf`. If the host has several nodes, change each node's functions stanza to inherit its own `functions-skydescribe-<node>` template instead (the plain name is only defined for a single node) and reload app_rpt.
 - Full guide (SSH setup, per-host GPS, remote tail/CT/ID, troubleshooting): **[docs/remote-nodes.md](docs/remote-nodes.md)**.
 
 ## After install
